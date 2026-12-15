@@ -47,7 +47,7 @@ function makeTextAnchors(body) {
     }
     function breakBefore(offset) {
         var anchor = locate(offset);
-        if (offset <= 0 || !anchor) return false;
+        if (offset <= 0 || !anchor) return null;
         var start = anchor.item.node;
         var top = start;
         while (top.parentNode !== body) top = top.parentNode;
@@ -64,7 +64,7 @@ function makeTextAnchors(body) {
         newRoot.style.setProperty('break-before', 'column', 'important');
         newRoot.style.setProperty('text-indent', '0', 'important');
         body.insertBefore(tail, top.nextSibling);
-        return true;
+        return newRoot;
     }
     function firstOnPage(width) {
         // In a horizontal CSS multi-column page the final character in a run

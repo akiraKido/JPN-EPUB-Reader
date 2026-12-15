@@ -66,6 +66,7 @@ class ReaderActivity : AppCompatActivity() {
     private var webStartFromEnd = false
     private var webResume: SavedReadingPosition? = null
     private var webFirstTextOffset = -1
+    private var lastWebVisualRequest = -1
     private var currentTextBreak = -1
     private val textAnchorScript by lazy {
         assets.open("text-page-anchor.js").bufferedReader().use { it.readText() }
@@ -120,7 +121,7 @@ class ReaderActivity : AppCompatActivity() {
                     binding.tvTitle.text = parsed.title
                     isMangaMode = parsed.isManga
                     useNativeVertical = !isMangaMode && parsed.isVertical && config.verticalWriting
-                    showActiveRenderer()
+                    showActiveRenderer(waitForPage = !isMangaMode)
                     val saved = readingPositions.read(uri)
                     lastSavedPosition = saved
                     if (isMangaMode) {
@@ -150,7 +151,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun showActiveRenderer() {
+    private fun showActiveRenderer(waitForPage: Boolean = false) {
         // Paint the newly exposed inset area in the same color as the page.
         binding.root.setBackgroundResource(when {
             isMangaMode -> android.R.color.black
@@ -168,14 +169,18 @@ class ReaderActivity : AppCompatActivity() {
             binding.webView.visibility = View.GONE
             binding.verticalView.visibility = View.GONE
             binding.mangaView.visibility = View.VISIBLE
-        } else if (useNativeVertical) {
-            binding.webView.visibility = View.GONE
-            binding.verticalView.visibility = View.VISIBLE
-            binding.mangaView.visibility = View.GONE
         } else {
-            binding.webView.visibility = View.VISIBLE
-            binding.verticalView.visibility = View.GONE
             binding.mangaView.visibility = View.GONE
+            val target = if (useNativeVertical) binding.verticalView else binding.webView
+            val previous = if (useNativeVertical) binding.webView else binding.verticalView
+            if (waitForPage) {
+                // Keep the previous leaf in place while the new renderer is
+                // measured, but don't expose its initial (wrong) position.
+                if (target.visibility != View.VISIBLE) target.visibility = View.INVISIBLE
+            } else {
+                target.visibility = View.VISIBLE
+                previous.visibility = View.GONE
+            }
         }
     }
 
@@ -199,8 +204,12 @@ class ReaderActivity : AppCompatActivity() {
             (if (next) currentChapter < b.spine.lastIndex else currentChapter > 0))
     }
 
+    // Right-bound text advances by dragging to the right or tapping the left edge.
+    private val forwardMovesRight: Boolean
+        get() = if (isMangaMode) config.rtlPageTurn else useNativeVertical
+
     private fun turnPage(
-        next: Boolean, carryPaperDrag: Boolean = false, slideRight: Boolean = next == config.rtlPageTurn,
+        next: Boolean, carryPaperDrag: Boolean = false, slideRight: Boolean = next == forwardMovesRight,
     ): Boolean {
         if (!canTurnPage(next)) return false
         if (!carryPaperDrag) {
@@ -328,8 +337,9 @@ class ReaderActivity : AppCompatActivity() {
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                binding.progressBar.visibility = View.GONE
-                view?.evaluateJavascript(pagerJs(), null)
+                if (!useNativeVertical && !isMangaMode && book != null) {
+                    view?.evaluateJavascript(pagerJs(), null)
+                }
             }
         }
     }
@@ -348,6 +358,8 @@ class ReaderActivity : AppCompatActivity() {
         } ?: "0"
         return """
 (function() {
+    if (window.JpnEpubPagerGeneration === $generation) return;
+    window.JpnEpubPagerGeneration = $generation;
     ${if (indexText) textAnchorScript else ""}
     function L(m){ try { JpnEpubBridge.log(String(m)); } catch(e){} }
     function setup() {
@@ -388,29 +400,54 @@ class ReaderActivity : AppCompatActivity() {
         body.style.setProperty('column-width', pageW + 'px', 'important');
         body.style.setProperty('column-fill', 'auto', 'important');
         var anchors = $indexText ? makeTextAnchors(body) : null;
-        if (anchors && $breakAt > 0 && anchors.breakBefore($breakAt)) {
-            anchors = makeTextAnchors(body);
+        var split = anchors && $breakAt > 0 ? anchors.breakBefore($breakAt) : null;
+        if (split) anchors = makeTextAnchors(body);
+        var scroller = document.scrollingElement || html;
+        var forced = Boolean(split && ($resumeText < 0 || $resumeText >= $breakAt));
+        // The page immediately *before* a pinned start uses natural flow.
+        // Otherwise forcing a new column can leave it with only a single line.
+        // On this boundary the preceding page may overlap the pinned page, but
+        // it never skips text, nor changes the exact start of the pinned page.
+        function setForced(value) {
+            forced = value;
+            if (split) split.style.setProperty('break-before', value ? 'column' : 'auto', 'important');
         }
+        function totalPages() {
+            return Math.max(1, Math.round(Math.max(html.scrollWidth, body.scrollWidth + pR) / clientW));
+        }
+        function columnAt(offset, total, fallback) {
+            var at = anchors && offset >= 0 ? anchors.anchorRect(offset) : null;
+            return at ? Math.max(0, Math.min(total - 1,
+                Math.floor((at.left + scroller.scrollLeft + 0.25) / clientW))) : fallback;
+        }
+        setForced(forced);
         setTimeout(function() {
-            var sw = Math.max(html.scrollWidth, body.scrollWidth + pR);
-            var total = Math.max(1, Math.round(sw / clientW));
-            L('H total='+total+' sw='+sw);
-            var initial = $initialPage;
-            var at = anchors && $resumeText >= 0 ? anchors.anchorRect($resumeText) : null;
-            if (at) initial = Math.max(0, Math.min(total - 1, Math.floor((at.left + 0.25) / clientW)));
+            var total = totalPages();
+            L('H total='+total);
+            var initial = columnAt($resumeText, total, $initialPage);
             window.JpnEpubPager = {
                 p: initial, n: total,
+                switchBoundary: function(toPinned) {
+                    setForced(toPinned);
+                    this.n = totalPages();
+                    this.p = columnAt(toPinned ? $breakAt : $breakAt - 1, this.n,
+                        Math.max(0, Math.min(this.n - 1, this.p + (toPinned ? 1 : -1))));
+                    this.go();
+                },
                 next: function() {
-                    if (this.p < this.n - 1) { this.p++; this.go(); }
+                    if (split && !forced && this.p >= columnAt($breakAt - 1, this.n, this.n - 1)) {
+                        this.switchBoundary(true);
+                    } else if (this.p < this.n - 1) { this.p++; this.go(); }
                     else { JpnEpubBridge.nextChapter(); }
                 },
                 prev: function() {
-                    if (this.p > 0) { this.p--; this.go(); }
+                    if (split && forced && this.p === columnAt($breakAt, this.n, -1) && this.p > 0) {
+                        this.switchBoundary(false);
+                    } else if (this.p > 0) { this.p--; this.go(); }
                     else { JpnEpubBridge.prevChapter(); }
                 },
                 go: function() {
-                    var se = document.scrollingElement || body;
-                    se.scrollLeft = this.p * clientW;
+                    scroller.scrollLeft = this.p * clientW;
                     JpnEpubBridge.onPage($generation, this.p, this.n, anchors ? anchors.firstOnPage(clientW) : -1);
                 }
             };
@@ -430,10 +467,10 @@ class ReaderActivity : AppCompatActivity() {
         binding.btnBack.setOnClickListener { finish() }
         binding.btnPrev.setOnClickListener { turnPage(next = false) }
         binding.btnNext.setOnClickListener { turnPage(next = true) }
-        binding.pager.onSwipe = { right -> if (closeReaderOptions == null) turnPage(next = right == config.rtlPageTurn) }
+        binding.pager.onSwipe = { right -> if (closeReaderOptions == null) turnPage(next = right == forwardMovesRight) }
         binding.pager.paperDragEnabled = { closeReaderOptions == null && config.animateTurns && config.pageTurnStyle == TurnAnimation.PAPER }
         binding.pager.paperPreviewFor = { right ->
-            val next = right == config.rtlPageTurn
+            val next = right == forwardMovesRight
             if (!canTurnPage(next)) {
                 null
             } else {
@@ -449,14 +486,14 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
         binding.pager.onPaperCommit = { right ->
-            turnPage(next = right == config.rtlPageTurn, carryPaperDrag = true)
+            turnPage(next = right == forwardMovesRight, carryPaperDrag = true)
         }
         binding.pager.onPageTap = { x ->
             when {
                 closeReaderOptions != null -> closeReaderOptions?.invoke()
                 barsVisible -> toggleBars()
                 else -> {
-                    val tap = pageEdgeTap(x, if (isMangaMode) config.rtlPageTurn else useNativeVertical)
+                    val tap = pageEdgeTap(x, forwardMovesRight)
                     if (tap == null) toggleBars() else turnPage(next = tap.next, slideRight = tap.left)
                 }
             }
@@ -669,6 +706,7 @@ class ReaderActivity : AppCompatActivity() {
             if (!alignTextStart && resume != null && verticalPosition == null && resume.fraction > 0f) {
                 binding.verticalView.jumpToPage(Math.round(resume.fraction * (binding.verticalView.pageCount() - 1)))
             }
+            showActiveRenderer()
             binding.progressBar.visibility = View.GONE
         }
     }
@@ -1021,6 +1059,7 @@ class ReaderActivity : AppCompatActivity() {
         prefs.tvFontSizeValue.text = config.fontSizePx.toString()
         prefs.switchVertical.isChecked = config.verticalWriting
         prefs.switchRtlPage.isChecked = config.rtlPageTurn
+        prefs.switchRtlPage.visibility = if (isMangaMode) View.VISIBLE else View.GONE
         prefs.switchBold.isChecked = config.bold
         prefs.switchAnimateTurns.isChecked = config.animateTurns
         prefs.turnStyles.check(if (config.pageTurnStyle == TurnAnimation.PAPER) R.id.stylePaper else R.id.styleSlide)
@@ -1128,7 +1167,7 @@ class ReaderActivity : AppCompatActivity() {
             binding.webView.settings.textZoom = Math.round(100f * config.fontSizePx / 18)
             if (wasVertical != useNativeVertical) {
                 renderer = book?.let { EpubRenderer(it, config) }
-                showActiveRenderer()
+                showActiveRenderer(waitForPage = true)
                 val aligned = originalPosition?.takeIf { it.textOffset >= 0 }
                 loadChapter(
                     currentChapter,
@@ -1216,9 +1255,27 @@ class ReaderActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun onPage(generation: Int, page: Int, total: Int, firstTextOffset: Int) { runOnUiThread {
-            if (generation == chapterLoadGeneration && !useNativeVertical && !isMangaMode) {
+            if (generation != chapterLoadGeneration || useNativeVertical || isMangaMode) return@runOnUiThread
+            fun ready() {
                 webFirstTextOffset = firstTextOffset
                 updateProgress(page, total)
+                binding.progressBar.visibility = View.GONE
+            }
+            val web = binding.webView
+            if (web.visibility == View.VISIBLE) {
+                ready()
+            } else if (lastWebVisualRequest != generation) {
+                lastWebVisualRequest = generation
+                // JS reports the desired column only after setting scrollLeft.
+                // Wait for WebView's compositor too, not just onPageFinished.
+                web.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (requestId != chapterLoadGeneration.toLong() || useNativeVertical ||
+                            isMangaMode || isFinishing || isDestroyed) return
+                        showActiveRenderer()
+                        ready()
+                    }
+                })
             }
         } }
 
