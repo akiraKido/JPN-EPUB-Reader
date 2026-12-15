@@ -40,6 +40,8 @@ import com.jpnepub.reader.vrender.ContentNode
 import com.jpnepub.reader.vrender.Page
 import com.jpnepub.reader.vrender.OuterPageViewport
 import com.jpnepub.reader.vrender.VerticalReadingPosition
+import com.jpnepub.reader.vrender.TEXT_PAGE_ANCHOR
+import com.jpnepub.reader.vrender.withTextPageAnchor
 import com.jpnepub.reader.manga.MangaView
 import com.jpnepub.reader.vrender.VerticalEpubView
 import kotlinx.coroutines.CancellationException
@@ -63,6 +65,11 @@ class ReaderActivity : AppCompatActivity() {
     private var pageCount = 0
     private var webStartFromEnd = false
     private var webResume: SavedReadingPosition? = null
+    private var webFirstTextOffset = -1
+    private var currentTextBreak = -1
+    private val textAnchorScript by lazy {
+        assets.open("text-page-anchor.js").bufferedReader().use { it.readText() }
+    }
     private var nativeLoadedChapter: Int? = null
     private var chapterLoadGeneration = 0
     private var positionPreviewActive = false
@@ -192,12 +199,14 @@ class ReaderActivity : AppCompatActivity() {
             (if (next) currentChapter < b.spine.lastIndex else currentChapter > 0))
     }
 
-    private fun turnPage(next: Boolean, carryPaperDrag: Boolean = false): Boolean {
+    private fun turnPage(
+        next: Boolean, carryPaperDrag: Boolean = false, slideRight: Boolean = next == config.rtlPageTurn,
+    ): Boolean {
         if (!canTurnPage(next)) return false
         if (!carryPaperDrag) {
             binding.pager.prepareTurn(
                 if (config.animateTurns) config.pageTurnStyle else TurnAnimation.NONE,
-                right = next == config.rtlPageTurn,
+                right = slideRight,
                 darkPage = config.darkMode || isMangaMode,
             )
         }
@@ -330,11 +339,16 @@ class ReaderActivity : AppCompatActivity() {
      * 縦書きは Canvas ネイティブレンダリングを使うので WebView 経路は横書き専用。
      */
     private fun pagerJs(): String {
+        val generation = chapterLoadGeneration
+        val resumeText = if (webStartFromEnd) -1 else webResume?.textOffset ?: -1
+        val breakAt = webResume?.textBreak ?: -1
+        val indexText = book?.isVertical == true
         val initialPage = if (webStartFromEnd) "total - 1" else webResume?.let {
             "Math.min(total - 1, Math.max(0, Math.round((total - 1) * ${it.fraction})))"
         } ?: "0"
         return """
 (function() {
+    ${if (indexText) textAnchorScript else ""}
     function L(m){ try { JpnEpubBridge.log(String(m)); } catch(e){} }
     function setup() {
         var html = document.documentElement;
@@ -346,7 +360,7 @@ class ReaderActivity : AppCompatActivity() {
                 p: 0, n: 1,
                 next: function() { JpnEpubBridge.nextChapter(); },
                 prev: function() { JpnEpubBridge.prevChapter(); },
-                go: function() { JpnEpubBridge.onPage(0, 1); }
+                go: function() { JpnEpubBridge.onPage($generation, 0, 1, -1); }
             };
             window.JpnEpubPager.go();
             return;
@@ -373,12 +387,19 @@ class ReaderActivity : AppCompatActivity() {
         body.style.setProperty('column-gap', (pL + pR) + 'px', 'important');
         body.style.setProperty('column-width', pageW + 'px', 'important');
         body.style.setProperty('column-fill', 'auto', 'important');
+        var anchors = $indexText ? makeTextAnchors(body) : null;
+        if (anchors && $breakAt > 0 && anchors.breakBefore($breakAt)) {
+            anchors = makeTextAnchors(body);
+        }
         setTimeout(function() {
             var sw = Math.max(html.scrollWidth, body.scrollWidth + pR);
             var total = Math.max(1, Math.round(sw / clientW));
             L('H total='+total+' sw='+sw);
+            var initial = $initialPage;
+            var at = anchors && $resumeText >= 0 ? anchors.anchorRect($resumeText) : null;
+            if (at) initial = Math.max(0, Math.min(total - 1, Math.floor((at.left + 0.25) / clientW)));
             window.JpnEpubPager = {
-                p: $initialPage, n: total,
+                p: initial, n: total,
                 next: function() {
                     if (this.p < this.n - 1) { this.p++; this.go(); }
                     else { JpnEpubBridge.nextChapter(); }
@@ -390,7 +411,7 @@ class ReaderActivity : AppCompatActivity() {
                 go: function() {
                     var se = document.scrollingElement || body;
                     se.scrollLeft = this.p * clientW;
-                    JpnEpubBridge.onPage(this.p, this.n);
+                    JpnEpubBridge.onPage($generation, this.p, this.n, anchors ? anchors.firstOnPage(clientW) : -1);
                 }
             };
             window.JpnEpubPager.go();
@@ -434,9 +455,10 @@ class ReaderActivity : AppCompatActivity() {
             when {
                 closeReaderOptions != null -> closeReaderOptions?.invoke()
                 barsVisible -> toggleBars()
-                x < 1f / 3f -> turnPage(next = config.rtlPageTurn)
-                x > 2f / 3f -> turnPage(next = !config.rtlPageTurn)
-                else -> toggleBars()
+                else -> {
+                    val tap = pageEdgeTap(x, if (isMangaMode) config.rtlPageTurn else useNativeVertical)
+                    if (tap == null) toggleBars() else turnPage(next = tap.next, slideRight = tap.left)
+                }
             }
         }
         binding.btnToc.setOnClickListener { showTocDialog() }
@@ -591,7 +613,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun loadChapter(
         index: Int, anchorId: String? = null, resume: SavedReadingPosition? = null,
-        spreadStartPage: Int? = null,
+        spreadStartPage: Int? = null, alignTextStart: Boolean = false,
     ) {
         val b = book ?: return
         if (index < 0 || index >= b.spine.size) return
@@ -604,11 +626,13 @@ class ReaderActivity : AppCompatActivity() {
         nativeLoadedChapter = null
         chapterLoadGeneration++
         currentChapter = index
+        webFirstTextOffset = -1
+        currentTextBreak = resume?.textBreak ?: -1
         refreshBookProgress()
         binding.progressBar.visibility = View.VISIBLE
 
         if (useNativeVertical) {
-            loadChapterNative(index, b, anchorId, resume, spreadStartPage)
+            loadChapterNative(index, b, anchorId, resume, spreadStartPage, alignTextStart)
         } else {
             loadChapterWebView(index, resume)
         }
@@ -616,6 +640,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun loadChapterNative(
         index: Int, b: EpubBook, anchorId: String?, resume: SavedReadingPosition?, spreadStartPage: Int?,
+        alignTextStart: Boolean,
     ) {
         val generation = chapterLoadGeneration
         val prefetched = spreadChapters[index]?.takeIf { spreadCacheKey == binding.verticalView.paginationKey() }
@@ -623,21 +648,25 @@ class ReaderActivity : AppCompatActivity() {
         pendingStartFromEnd = false
 
         lifecycleScope.launch {
-            val nodes = prefetched?.nodes ?: withContext(Dispatchers.Default) { extractChapter(b, index) }
+            val nodes = withContext(Dispatchers.Default) {
+                val source = prefetched?.nodes ?: extractChapter(b, index)
+                withTextPageAnchor(source, resume?.textBreak ?: -1)
+            }
             if (generation != chapterLoadGeneration || !useNativeVertical) return@launch
             nativeLoadedChapter = index
             val verticalPosition = resume?.offset?.takeIf { resume.mode == "vertical" && it >= 0 }
                 ?.let { VerticalReadingPosition(it, resume.page) }
+            val target = if (alignTextStart && currentTextBreak >= 0) TEXT_PAGE_ANCHOR else anchorId
             binding.verticalView.setChapter(
                 content = nodes,
                 imageResolver = { path -> b.resources[path] },
                 startFromEnd = startFromEnd,
-                targetAnchorId = anchorId,
+                targetAnchorId = target,
                 textOrientationClasses = b.textOrientationClasses,
                 readingPosition = verticalPosition,
                 initialPage = spreadStartPage,
             )
-            if (resume != null && verticalPosition == null && resume.fraction > 0f) {
+            if (!alignTextStart && resume != null && verticalPosition == null && resume.fraction > 0f) {
                 binding.verticalView.jumpToPage(Math.round(resume.fraction * (binding.verticalView.pageCount() - 1)))
             }
             binding.progressBar.visibility = View.GONE
@@ -694,6 +723,8 @@ class ReaderActivity : AppCompatActivity() {
             pages = pageCount,
             offset = offset ?: -1,
             mode = mode,
+            textOffset = if (useNativeVertical) binding.verticalView.firstTextOffset() ?: -1 else webFirstTextOffset,
+            textBreak = currentTextBreak,
         )
     }
 
@@ -759,7 +790,10 @@ class ReaderActivity : AppCompatActivity() {
             useNativeVertical -> {
                 val offsets = requestedKey?.let { bookPageIndexes[it] }
                 if (offsets == null) getString(R.string.indexing_book_pages)
-                else "${offsets[currentChapter] + pageIndex + 1}/${offsets.last()}"
+                else {
+                    val natural = offsets[currentChapter + 1] - offsets[currentChapter]
+                    "${offsets[currentChapter] + pageIndex + 1}/${offsets.last() - natural + pageCount}"
+                }
             }
             b.spine.size == 1 -> "${pageIndex + 1}/$pageCount"
             // The WebView only measures the loaded chapter. Do not present its count as book-wide.
@@ -1095,7 +1129,12 @@ class ReaderActivity : AppCompatActivity() {
             if (wasVertical != useNativeVertical) {
                 renderer = book?.let { EpubRenderer(it, config) }
                 showActiveRenderer()
-                loadChapter(currentChapter, resume = originalPosition)
+                val aligned = originalPosition?.takeIf { it.textOffset >= 0 }
+                loadChapter(
+                    currentChapter,
+                    resume = aligned?.copy(textBreak = aligned.textOffset) ?: originalPosition,
+                    alignTextStart = aligned != null,
+                )
             } else if (useNativeVertical) {
                 originalVerticalPosition?.let { binding.verticalView.restoreReadingPosition(it) }
             } else if (previous.bold != config.bold || previous.verticalWriting != config.verticalWriting) {
@@ -1176,7 +1215,12 @@ class ReaderActivity : AppCompatActivity() {
         } }
 
         @JavascriptInterface
-        fun onPage(page: Int, total: Int) { runOnUiThread { if (!useNativeVertical && !isMangaMode) updateProgress(page, total) } }
+        fun onPage(generation: Int, page: Int, total: Int, firstTextOffset: Int) { runOnUiThread {
+            if (generation == chapterLoadGeneration && !useNativeVertical && !isMangaMode) {
+                webFirstTextOffset = firstTextOffset
+                updateProgress(page, total)
+            }
+        } }
 
         @JavascriptInterface
         fun log(msg: String) { Log.d("JpnEpubPager", msg) }

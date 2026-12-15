@@ -744,7 +744,7 @@ class VerticalLayoutEngine(
                     // glyph/image を配置した時点で確定させる。
                     if (node.id.isNotEmpty()) pendingAnchorIds.add(node.id)
                 }
-                is ContentNode.PageBreak -> {
+                is ContentNode.PageBreak, is ContentNode.ReadingPageBreak -> {
                     clusters.clear()
                     // 強制改ページ。既に何か出力されているときのみ現ページを確定し、
                     // まだ1文字も出していない状態では無視する (先頭で空ページ防止)。
@@ -759,7 +759,7 @@ class VerticalLayoutEngine(
                     // PageBreak の直後に Anchor がある場合、pendingAnchorIds が解決される
                     // までは pages.size が古いままなので、空でも新しいページを開始して
                     // 次のコンテンツが新しいページに載るようにする。
-                    if (pendingAnchorIds.isNotEmpty()) {
+                    if (node is ContentNode.PageBreak && pendingAnchorIds.isNotEmpty()) {
                         pages.add(Page(currentGlyphs, currentImages))
                         currentGlyphs = mutableListOf()
                         currentImages = mutableListOf()

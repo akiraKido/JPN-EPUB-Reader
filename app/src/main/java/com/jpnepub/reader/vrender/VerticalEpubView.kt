@@ -691,6 +691,8 @@ class VerticalEpubView @JvmOverloads constructor(
     fun usesBookSpread(): Boolean = spreadGeometry != null
     fun pageTurnStep(): Int = if (usesBookSpread()) 2 else 1
 
+    internal fun firstTextOffset(): Int? = positionIndex.textStartAt(currentPage)
+
     fun captureReadingPosition(): VerticalReadingPosition? {
         if (!hasChapter) return null
         return positionOverride ?: positionIndex.positionAt(currentPage)

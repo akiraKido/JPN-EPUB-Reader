@@ -11,7 +11,7 @@ internal fun withNovelParagraphIndents(nodes: List<ContentNode>): List<ContentNo
         when (node) {
             ContentNode.ParaBreak, ContentNode.PageBreak, is ContentNode.Heading -> paragraphStart = true
             ContentNode.LineBreak, is ContentNode.Image -> paragraphStart = false
-            is ContentNode.Anchor -> Unit
+            is ContentNode.Anchor, ContentNode.ReadingPageBreak -> Unit
             is ContentNode.TextRun, is ContentNode.Ruby -> {
                 val text = if (node is ContentNode.TextRun) node.text else (node as ContentNode.Ruby).base
                 if (paragraphStart) {

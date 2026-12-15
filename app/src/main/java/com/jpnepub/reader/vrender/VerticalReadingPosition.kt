@@ -5,21 +5,21 @@ data class VerticalReadingPosition(val glyphOffset: Int, val pageIndex: Int)
 
 internal class VerticalPositionIndex(pages: List<Page>) {
     private val starts = IntArray(pages.size)
+    private val textStarts = IntArray(pages.size)
     private var total = 0
+    private var textTotal = 0
 
     init {
         for ((i, page) in pages.withIndex()) {
             starts[i] = total
-            total += page.images.size
-            for (glyph in page.glyphs) {
-                if (glyph.isRuby) continue
-                for (p in glyph.text.indices) {
-                    val ch = glyph.text[p]
-                    if (!ch.isLowSurrogate() && !ch.isWhitespace()) total++
-                }
-            }
+            textStarts[i] = textTotal
+            val chars = page.glyphs.sumOf { if (it.isRuby) 0 else it.text.readingCharCount() }
+            textTotal += chars
+            total += page.images.size + chars
         }
     }
+
+    fun textStartAt(page: Int): Int? = textStarts.getOrNull(page)
 
     fun positionAt(pageIndex: Int): VerticalReadingPosition? =
         starts.getOrNull(pageIndex)?.let { VerticalReadingPosition(it, pageIndex) }

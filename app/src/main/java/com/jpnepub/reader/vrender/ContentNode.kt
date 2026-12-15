@@ -54,6 +54,9 @@ sealed class ContentNode {
      */
     object PageBreak : ContentNode()
 
+    /** Reflow anchor within a paragraph; do not introduce a new paragraph or blank leaf. */
+    object ReadingPageBreak : ContentNode()
+
     /**
      * 見出し。<h1>〜<h6> 由来。
      * level は 1 (最上位) 〜 6 (最下位)。
