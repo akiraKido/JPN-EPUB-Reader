@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.style.ReplacementSpan
@@ -41,6 +42,7 @@ import com.jpnepub.reader.vrender.Page
 import com.jpnepub.reader.vrender.OuterPageViewport
 import com.jpnepub.reader.vrender.VerticalReadingPosition
 import com.jpnepub.reader.vrender.TEXT_PAGE_ANCHOR
+import com.jpnepub.reader.vrender.readingCharCount
 import com.jpnepub.reader.manga.MangaView
 import com.jpnepub.reader.vrender.VerticalEpubView
 import kotlinx.coroutines.CancellationException
@@ -59,6 +61,15 @@ class ReaderActivity : AppCompatActivity() {
     private var currentChapter = 0
     private var config = ReaderConfig()
     private var barsVisible = false
+
+    private val pacePrefs by lazy { getSharedPreferences("reader_pace", MODE_PRIVATE) }
+    private val readingPace by lazy { ReadingPace(pacePrefs.getFloat("chars_per_minute", ReadingPace.DEFAULT_RATE)) }
+    private var showReadingTime = false
+    private var readerResumed = false
+    private var textIndex: BookTextIndex? = null
+    private data class PaceTurn(val chapter: Int, val page: Int, val offset: Int, val at: Long)
+    private var paceTurn: PaceTurn? = null
+    private var paceReposition = false
 
     private var pageIndex = 0
     private var pageCount = 0
@@ -111,6 +122,7 @@ class ReaderActivity : AppCompatActivity() {
         config = ReaderConfig.load(this).copy(darkMode = AppTheme.isDark(this)).withDarkMode()
         setupWebView()
         setupNativeView()
+        showReadingTime = pacePrefs.getBoolean("show_time", false)
         setupControls()
         updateHudColors()
 
@@ -125,6 +137,8 @@ class ReaderActivity : AppCompatActivity() {
                     renderer = EpubRenderer(parsed, config)
                     binding.tvTitle.text = parsed.title
                     isMangaMode = parsed.isManga
+                    binding.bookProgress.isClickable = !isMangaMode
+                    if (!isMangaMode) indexBookText(parsed)
                     useNativeVertical = !isMangaMode && parsed.isVertical && config.verticalWriting
                     showActiveRenderer(waitForPage = !isMangaMode)
                     val saved = readingPositions.read(uri)
@@ -217,6 +231,9 @@ class ReaderActivity : AppCompatActivity() {
         next: Boolean, carryPaperDrag: Boolean = false, slideRight: Boolean = next == forwardMovesRight,
     ): Boolean {
         if (!canTurnPage(next)) return false
+        paceTurn = if (next && canTimeReading()) activeTextOffset()?.let {
+            PaceTurn(currentChapter, pageIndex, it, SystemClock.elapsedRealtime())
+        } else null
         if (!carryPaperDrag) {
             binding.pager.prepareTurn(
                 if (config.animateTurns) config.pageTurnStyle else TurnAnimation.NONE,
@@ -378,6 +395,11 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun setupControls() {
+        binding.bookProgress.setOnClickListener {
+            showReadingTime = !showReadingTime
+            pacePrefs.edit().putBoolean("show_time", showReadingTime).apply()
+            refreshBookProgress()
+        }
         binding.btnBack.setOnClickListener { finish() }
         binding.btnPrev.setOnClickListener { turnPage(next = false) }
         binding.btnNext.setOnClickListener { turnPage(next = true) }
@@ -656,6 +678,7 @@ class ReaderActivity : AppCompatActivity() {
         pageCount = totalPages
         if (!updateSpreadCompanion(b)) binding.pager.pageReady()
         binding.root.invalidate() // The HUD strips share the current page's crease.
+        recordVisibleReadingPage()
         binding.tvProgress.text = "${page + 1}/$totalPages (${currentChapter + 1}/${b.spine.size}章)"
         if (useNativeVertical) indexBookPages(b)
         refreshBookProgress()
@@ -693,6 +716,7 @@ class ReaderActivity : AppCompatActivity() {
         val color = if (isMangaMode || config.darkMode) Color.LTGRAY else Color.DKGRAY
         binding.readerClock.setTextColor(color)
         binding.bookProgress.setTextColor(color)
+        binding.bookPercent.setTextColor(color)
     }
 
     private fun indexBookPages(b: EpubBook) {
@@ -733,14 +757,80 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private fun indexBookText(b: EpubBook) {
+        lifecycleScope.launch {
+            val offsets = withContext(Dispatchers.Default) {
+                IntArray(b.spine.size + 1).also { sums ->
+                    b.spine.indices.forEach { i ->
+                        coroutineContext.ensureActive()
+                        sums[i + 1] = sums[i] + extractChapter(b, i).sumOf { it.readingCharCount() }
+                    }
+                }
+            }
+            textIndex = BookTextIndex(offsets)
+            if (pageCount > 0) recordVisibleReadingPage()
+            refreshBookProgress()
+        }
+    }
+
+    private fun activeTextOffset(): Int? {
+        if (isMangaMode || pageCount == 0) return null
+        val index = textIndex?.takeIf { it.total > 0 } ?: return null
+        val first = if (useNativeVertical) binding.verticalView.firstTextOffset() ?: 0 else webFirstTextOffset
+        return index.at(currentChapter, first)
+    }
+
+    private fun canTimeReading() = readerResumed && hasWindowFocus() && !barsVisible &&
+        !positionPreviewActive && !isMangaMode
+
+    private fun interruptReadingPace() {
+        paceTurn = null
+        readingPace.interrupt()
+    }
+
+    private fun recordVisibleReadingPage() {
+        val offset = activeTextOffset() ?: return
+        if (positionPreviewActive) return
+        val reposition = paceReposition
+        paceReposition = false
+        val turn = paceTurn
+        if (!reposition && turn != null && (turn.chapter != currentChapter || turn.page != pageIndex)) {
+            val before = readingPace.rate
+            if (canTimeReading()) readingPace.advance(turn.offset, offset, turn.at)
+            if (before != readingPace.rate) pacePrefs.edit().putFloat("chars_per_minute", readingPace.rate).apply()
+            paceTurn = null
+        }
+        readingPace.show(offset, SystemClock.elapsedRealtime(), reposition)
+        if (!canTimeReading()) readingPace.interrupt()
+    }
+
     private fun webPageLabel(): String = if (webVisibleLeaves == 2 && pageIndex > 0) {
         "$pageIndex–${pageIndex + 1}"
     } else (pageIndex + 1).toString()
 
     private fun refreshBookProgress() {
         val b = book ?: return
-        binding.bookProgress.text = when {
-            pageCount == 0 -> ""
+        if (pageCount == 0) return // Keep the last HUD visible during a chapter load.
+        val index = textIndex?.takeIf { it.total > 0 }
+        val fraction = when {
+            isMangaMode -> (pageIndex + 1).toDouble() / pageCount
+            index != null -> (activeTextOffset() ?: 0).toDouble() / index.total
+            else -> (currentChapter + pageIndex.toDouble() / pageCount) / b.spine.size.coerceAtLeast(1)
+        }
+        val visibleEnd = if (isMangaMode) pageIndex == pageCount - 1
+            else currentChapter == b.spine.lastIndex &&
+                pageIndex + (if (useNativeVertical && binding.verticalView.usesBookSpread()) 2 else 1) >= pageCount
+        binding.bookPercent.text = getString(R.string.reading_percent, readingPercent(fraction, visibleEnd))
+
+        binding.bookProgress.text = if (showReadingTime && !isMangaMode) {
+            val minutes = readingPace.minutesLeft(textIndex?.total ?: 0)
+            when {
+                minutes == null -> getString(R.string.reading_time_unavailable)
+                minutes < 60 -> getString(R.string.reading_time_minutes, minutes)
+                minutes % 60 == 0 -> getString(R.string.reading_time_hours, minutes / 60)
+                else -> getString(R.string.reading_time_hours_minutes, minutes / 60, minutes % 60)
+            }
+        } else when {
             isMangaMode -> "${pageIndex + 1}/$pageCount"
             useNativeVertical -> {
                 val offsets = requestedKey?.let { bookPageIndexes[it] }
@@ -761,6 +851,7 @@ class ReaderActivity : AppCompatActivity() {
         val v = if (barsVisible) View.VISIBLE else View.GONE
         binding.topBar.visibility = v
         binding.bottomBar.visibility = v
+        if (barsVisible) interruptReadingPace() else recordVisibleReadingPage()
     }
 
     private fun showTocDialog() {
@@ -816,7 +907,11 @@ class ReaderActivity : AppCompatActivity() {
                 val idx = b.spine.indexOfFirst {
                     it.href == href || it.href.endsWith(href)
                 }
-                if (idx >= 0) loadChapter(idx, anchorId = fragment)
+                if (idx >= 0) {
+                    interruptReadingPace()
+                    paceReposition = true
+                    loadChapter(idx, anchorId = fragment)
+                }
             }
             .setOnDismissListener {
                 if (barsVisible) toggleBars()
@@ -988,6 +1083,7 @@ class ReaderActivity : AppCompatActivity() {
         val originalPosition = currentReadingPosition()
         val originalVerticalPosition = binding.verticalView.captureReadingPosition()
         positionPreviewActive = true
+        interruptReadingPace()
 
         val dark = config.darkMode
         val text = Color.parseColor(if (dark) "#EDE7E3" else "#241A17")
@@ -1144,6 +1240,8 @@ class ReaderActivity : AppCompatActivity() {
             back.remove()
             closeReaderOptions = null
             positionPreviewActive = false
+            recordVisibleReadingPage()
+            refreshBookProgress()
             saveCurrentReadingPosition()
         }
         binding.root.addView(panel, params)
@@ -1153,7 +1251,20 @@ class ReaderActivity : AppCompatActivity() {
         close.requestFocus()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) recordVisibleReadingPage() else interruptReadingPace()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        readerResumed = true
+        recordVisibleReadingPage()
+    }
+
     override fun onPause() {
+        readerResumed = false
+        interruptReadingPace()
         saveCurrentReadingPosition()
         binding.pager.cancelTurn()
         super.onPause()

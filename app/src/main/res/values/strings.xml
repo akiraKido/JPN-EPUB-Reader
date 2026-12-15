@@ -17,4 +17,9 @@
     <string name="paper">紙をめくる</string>
     <string name="indexing_book_pages">ページ数を計算中…</string>
     <string name="horizontal_page_progress">章内 %1$s/%2$d</string>
+    <string name="reading_percent">%1$d%%</string>
+    <string name="reading_time_minutes">残り 約%1$d分</string>
+    <string name="reading_time_hours">残り 約%1$d時間</string>
+    <string name="reading_time_hours_minutes">残り 約%1$d時間%2$d分</string>
+    <string name="reading_time_unavailable">残り時間 —</string>
 </resources>

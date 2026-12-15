@@ -4,6 +4,15 @@ internal const val TEXT_PAGE_ANCHOR = "__jpnepub_resume_text"
 
 internal fun String.readingCharCount() = count { !it.isLowSurrogate() && !it.isWhitespace() }
 
+internal fun ContentNode.readingCharCount(): Int = when (this) {
+    is ContentNode.TextRun -> text.readingCharCount()
+    is ContentNode.Ruby -> base.readingCharCount()
+    is ContentNode.Heading -> parts.sumOf {
+        if (it is ContentNode.HeadingPart.Text) it.text.readingCharCount() else 0
+    }
+    else -> 0
+}
+
 /** Keep both sides of a forced page boundary; Back can still reach all preceding text. */
 internal fun withTextPageAnchor(nodes: List<ContentNode>, offset: Int): List<ContentNode> {
     if (offset < 0) return nodes
@@ -31,14 +40,7 @@ internal fun withTextPageAnchor(nodes: List<ContentNode>, offset: Int): List<Con
             result.add(node)
             continue
         }
-        val len = when (node) {
-            is ContentNode.TextRun -> node.text.readingCharCount()
-            is ContentNode.Ruby -> node.base.readingCharCount()
-            is ContentNode.Heading -> node.parts.sumOf {
-                if (it is ContentNode.HeadingPart.Text) it.text.readingCharCount() else 0
-            }
-            else -> 0
-        }
+        val len = node.readingCharCount()
         if (remaining >= len) {
             result.add(node)
             remaining -= len

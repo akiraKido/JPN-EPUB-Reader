@@ -48,7 +48,19 @@
         android:layout_width="wrap_content"
         android:layout_height="24dp"
         android:layout_gravity="bottom|left"
+        android:minWidth="96dp"
         android:paddingLeft="12dp"
+        android:gravity="center_vertical"
+        android:focusable="true"
+        android:maxLines="1"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/bookPercent"
+        android:layout_width="wrap_content"
+        android:layout_height="24dp"
+        android:layout_gravity="bottom|right"
+        android:paddingRight="12dp"
         android:gravity="center_vertical"
         android:maxLines="1"
         android:textSize="12sp" />
