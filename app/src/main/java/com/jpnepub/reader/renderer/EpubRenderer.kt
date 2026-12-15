@@ -14,8 +14,9 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
         val rawData = book.resources[spineItem.href] ?: return ""
         val html = EpubParser.decodeWithDetection(rawData)
 
-        val isImageOnlyPage = isImageOnlyPage(html)
-        return processHtml(html, spineItem, isImageOnlyPage)
+        val keepPageLayout = book.isManga || spineItem.mediaType.equals("image/svg+xml", ignoreCase = true) ||
+            isImageOnlyPage(html) || hasFixedViewport(html)
+        return processHtml(html, spineItem, keepPageLayout)
     }
 
     /**
@@ -38,7 +39,18 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
         return textOnly.length < 50
     }
 
-    private fun processHtml(html: String, spineItem: SpineItem, isImageOnlyPage: Boolean): String {
+    // A numeric viewport is the EPUB fixed-layout convention, unlike a
+    // responsive viewport with width=device-width and/or an initial scale.
+    private fun hasFixedViewport(html: String): Boolean = META_TAG.findAll(html).any { tag ->
+        val attrs = HTML_ATTRIBUTE.findAll(tag.value).associate {
+            it.groupValues[1].lowercase() to it.groupValues[3].trim()
+        }
+        if (!attrs["name"].equals("viewport", ignoreCase = true)) return@any false
+        val content = attrs["content"].orEmpty()
+        FIXED_WIDTH.containsMatchIn(content) && FIXED_HEIGHT.containsMatchIn(content)
+    }
+
+    private fun processHtml(html: String, spineItem: SpineItem, keepPageLayout: Boolean): String {
         val chapterDir = spineItem.href.substringBeforeLast('/', "")
 
         var processed = html
@@ -48,8 +60,14 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
         processed = convertEpubCssInHtml(processed)
         processed = ensureCharsetMeta(processed)
 
-        val injectedCss = buildFontFallbackCss(isImageOnlyPage)
-        processed = injectCssAtEndOfHead(processed, injectedCss)
+        val forceHorizontal = !config.verticalWriting && !keepPageLayout
+        if (forceHorizontal) {
+            // Rewrite the publisher's declarations as well as supplying a
+            // default: a late stylesheet cannot win against inline !important.
+            processed = HorizontalWritingCss.rewriteDocument(processed)
+        }
+        val injectedCss = buildFontFallbackCss(keepPageLayout, forceHorizontal)
+        processed = injectCssAtEndOfHead(processed, injectedCss, keepPageLayout)
 
         return processed
     }
@@ -63,7 +81,7 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
         return convertEpubCssProperties(html)
     }
 
-    private fun buildFontFallbackCss(isImageOnlyPage: Boolean): String {
+    private fun buildFontFallbackCss(keepPageLayout: Boolean, forceHorizontal: Boolean): String {
         // 縦書き本文のみ writing-mode と寸法固定を注入する。
         // html の高さを固定しないとコンテンツが縦に無限スクロールし
         // ページネーション計算が壊れるため、必ず100vh/100vwで固定する。
@@ -75,7 +93,7 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
         // scrollLeft 方式は Chromium の vertical-rl scroll 符号変更、
         // および EPUB 独自CSSの overflow との競合で不安定のため廃止。
         // !important を付けて EPUB 側CSSに負けないようにする。
-        val verticalCss = if (book.isVertical && !isImageOnlyPage) """
+        val verticalCss = if (book.isVertical && config.verticalWriting && !keepPageLayout) """
 html {
     -webkit-writing-mode: vertical-rl !important;
     writing-mode: vertical-rl !important;
@@ -106,6 +124,9 @@ img, svg, image, video {
 }
 """ else ""
 
+        val horizontalCss = if (forceHorizontal) HorizontalWritingCss.DEFAULTS else ""
+        val themeCss = if (keepPageLayout) "" else themeCss()
+
         val boldCss = if (config.bold) """
 body, body * {
     font-weight: 700 !important;
@@ -114,6 +135,8 @@ body, body * {
 
         return """
 $verticalCss
+$horizontalCss
+$themeCss
 @font-face {
     font-family: 'JpnEpubFallback';
     src: local('Noto Sans CJK JP'),
@@ -131,6 +154,27 @@ $verticalCss
     unicode-range: U+3000-9FFF, U+F900-FAFF, U+FE30-FE4F, U+20000-2FA1F;
 }
 $boldCss
+"""
+    }
+
+    private fun themeCss(): String {
+        val dark = config.darkMode
+        val foreground = config.textColor.takeIf { CSS_COLOR.matches(it) } ?: if (dark) "#E0E0E0" else "#1A1A1A"
+        val background = config.backgroundColor.takeIf { CSS_COLOR.matches(it) } ?: if (dark) "#1E1E1E" else "#F5F0E8"
+        if (!dark) return "html, body { color: $foreground; background-color: $background; }"
+        // Dark text theme, not a bitmap filter: photographs, covers and
+        // embedded SVG retain their colors.
+        return """
+html, body {
+    color-scheme: dark;
+    color: $foreground !important;
+    background-color: $background !important;
+}
+body :where(:not(svg, svg *, img, video, canvas, iframe)) {
+    color: inherit !important;
+    background-color: transparent !important;
+}
+body a[href] { color: #A8C7FA !important; }
 """
     }
 
@@ -223,8 +267,9 @@ $boldCss
         }
     }
 
-    private fun injectCssAtEndOfHead(html: String, css: String): String {
-        val styleTag = "<style id=\"jpnepub-font-fallback\">\n$css\n</style>"
+    private fun injectCssAtEndOfHead(html: String, css: String, keepPageLayout: Boolean): String {
+        val fixed = if (keepPageLayout) " data-fixed-page=\"true\"" else ""
+        val styleTag = "<style id=\"jpnepub-font-fallback\"$fixed>\n$css\n</style>"
         return when {
             html.contains("</head>", ignoreCase = true) ->
                 html.replaceFirst("</head>", "$styleTag\n</head>", ignoreCase = true)
@@ -288,4 +333,13 @@ $boldCss
             else -> "application/octet-stream"
         }
     }
+
+    private companion object {
+        val CSS_COLOR = Regex("#[0-9a-fA-F]{6}")
+        val META_TAG = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val HTML_ATTRIBUTE = Regex("""([\w:-]+)\s*=\s*(["'])(.*?)\2""")
+        val FIXED_WIDTH = Regex("""(?:^|[,;\s])width\s*=\s*[1-9]\d*(?:\.\d+)?(?=[,;\s]|$)""", RegexOption.IGNORE_CASE)
+        val FIXED_HEIGHT = Regex("""(?:^|[,;\s])height\s*=\s*[1-9]\d*(?:\.\d+)?(?=[,;\s]|$)""", RegexOption.IGNORE_CASE)
+    }
+
 }

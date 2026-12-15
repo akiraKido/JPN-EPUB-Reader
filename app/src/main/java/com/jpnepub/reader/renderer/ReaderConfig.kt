@@ -21,7 +21,7 @@ data class ReaderConfig(
         return if (darkMode) {
             copy(textColor = "#E0E0E0", backgroundColor = "#1E1E1E")
         } else {
-            this
+            copy(textColor = "#1A1A1A", backgroundColor = "#F5F0E8")
         }
     }
 
@@ -30,7 +30,6 @@ data class ReaderConfig(
         private const val KEY_VERTICAL = "vertical_writing"
         private const val KEY_FONT_SIZE = "font_size"
         private const val KEY_LINE_HEIGHT = "line_height"
-        private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_RTL_PAGE = "rtl_page_turn"
         private const val KEY_ANIMATE_TURNS = "animate_turns"
         private const val KEY_TURN_STYLE = "turn_style"
@@ -42,7 +41,6 @@ data class ReaderConfig(
                 verticalWriting = prefs.getBoolean(KEY_VERTICAL, true),
                 fontSizePx = prefs.getInt(KEY_FONT_SIZE, 18),
                 lineHeight = prefs.getFloat(KEY_LINE_HEIGHT, 1.8f),
-                darkMode = prefs.getBoolean(KEY_DARK_MODE, false),
                 rtlPageTurn = prefs.getBoolean(KEY_RTL_PAGE, true),
                 animateTurns = prefs.getBoolean(KEY_ANIMATE_TURNS, true),
                 pageTurnStyle = if (prefs.getString(KEY_TURN_STYLE, null) == TurnAnimation.PAPER.name)
@@ -57,7 +55,6 @@ data class ReaderConfig(
                 .putBoolean(KEY_VERTICAL, config.verticalWriting)
                 .putInt(KEY_FONT_SIZE, config.fontSizePx)
                 .putFloat(KEY_LINE_HEIGHT, config.lineHeight)
-                .putBoolean(KEY_DARK_MODE, config.darkMode)
                 .putBoolean(KEY_RTL_PAGE, config.rtlPageTurn)
                 .putBoolean(KEY_ANIMATE_TURNS, config.animateTurns)
                 .putString(KEY_TURN_STYLE, config.pageTurnStyle.name)

@@ -28,6 +28,10 @@
         </activity>
 
         <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.ReaderActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.JpnEpubReader.Reader" />

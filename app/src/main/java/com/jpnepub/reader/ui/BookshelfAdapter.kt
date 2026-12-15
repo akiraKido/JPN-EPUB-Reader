@@ -5,8 +5,9 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.jpnepub.reader.databinding.ItemBookBinding
 
-class BookshelfAdapter(
+internal class BookshelfAdapter(
     private val books: List<MainActivity.BookEntry>,
+    private var palette: BookshelfPalette,
     private val onClick: (MainActivity.BookEntry) -> Unit
 ) : RecyclerView.Adapter<BookshelfAdapter.ViewHolder>() {
 
@@ -14,6 +15,10 @@ class BookshelfAdapter(
         RecyclerView.ViewHolder(binding.root) {
 
         fun bind(entry: MainActivity.BookEntry) {
+            binding.root.setCardBackgroundColor(palette.card)
+            binding.tvBookTitle.setTextColor(palette.title)
+            binding.tvBookAuthor.setTextColor(palette.secondary)
+            binding.tvBookPath.setTextColor(palette.tertiary)
             binding.tvBookTitle.text = entry.title
             binding.tvBookAuthor.text = entry.author.ifEmpty { "不明" }
             binding.tvBookPath.text = entry.uri.lastPathSegment ?: ""
@@ -30,6 +35,12 @@ class BookshelfAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         holder.bind(books[position])
+    }
+
+    fun updatePalette(palette: BookshelfPalette) {
+        if (this.palette == palette) return
+        this.palette = palette
+        notifyItemRangeChanged(0, itemCount)
     }
 
     override fun getItemCount() = books.size

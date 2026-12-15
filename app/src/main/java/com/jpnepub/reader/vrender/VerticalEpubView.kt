@@ -14,6 +14,7 @@ import android.os.LocaleList
 import android.net.Uri
 import android.util.AttributeSet
 import android.view.View
+import androidx.core.graphics.withSave
 import java.util.Locale
 
 /**
@@ -90,6 +91,10 @@ class VerticalEpubView @JvmOverloads constructor(
 
     private val spinePaint = Paint()
     private var laidOutSpine: BookSpine? = null
+    private var spreadGeometry: SpreadPageGeometry? = null
+    private var spreadCompanion: Page? = null
+    private var outerPageViewport: OuterPageViewport? = null
+    private var laidOutKey: PaginationKey? = null
     private var requestedSpine: BookSpine? = null
     private val spineLocation = IntArray(2)
     private val windowLocation = IntArray(2)
@@ -150,6 +155,17 @@ class VerticalEpubView @JvmOverloads constructor(
     var onPageChanged: ((Int, Int) -> Unit)? = null
     /** チャプター境界を越えようとしたとき: +1 = 次, -1 = 前 */
     var onChapterBoundary: ((Int) -> Unit)? = null
+    var onOuterPageViewportChanged: ((OuterPageViewport) -> Unit)? = null
+
+    fun setOuterPageViewport(viewport: OuterPageViewport?) {
+        val valid = viewport?.takeIf { it.isValid() }
+        if (valid == outerPageViewport) return
+        outerPageViewport = valid
+        if (viewportBookSpine() != null) {
+            relayout()
+            invalidate()
+        }
+    }
 
     init {
         isClickable = true
@@ -192,6 +208,7 @@ class VerticalEpubView @JvmOverloads constructor(
 
     /** Replaces the chapter and optionally restores a saved logical position after pagination. */
     private var pendingStartFromEndInternal: Boolean = false
+    private var pendingInitialPage: Int? = null
 
     fun setChapter(
         content: List<ContentNode>,
@@ -200,16 +217,21 @@ class VerticalEpubView @JvmOverloads constructor(
         targetAnchorId: String? = null,
         textOrientationClasses: Map<String, com.jpnepub.reader.epub.TextOrientation> = emptyMap(),
         readingPosition: VerticalReadingPosition? = null,
+        initialPage: Int? = null,
     ) {
         this.content = withNovelParagraphIndents(content)
         hasChapter = true
         pages = emptyList()
+        spreadCompanion = null
         positionIndex = VerticalPositionIndex(emptyList())
-        positionOverride = readingPosition.takeUnless { startFromEnd || !targetAnchorId.isNullOrEmpty() }
+        positionOverride = readingPosition.takeUnless {
+            startFromEnd || initialPage != null || !targetAnchorId.isNullOrEmpty()
+        }
         this.imageResolver = imageResolver
         this.textOrientationClasses = textOrientationClasses
         this.pendingAnchorId = targetAnchorId?.takeIf { it.isNotEmpty() }
         this.pendingStartFromEndInternal = startFromEnd && pendingAnchorId == null
+        this.pendingInitialPage = initialPage.takeUnless { pendingAnchorId != null || startFromEnd }
         imageSizeCache.clear()
         // 一旦 0 に戻す (relayout がページを組み終えた時点で pending が消化されて上書きされる)
         currentPage = 0
@@ -242,21 +264,55 @@ class VerticalEpubView @JvmOverloads constructor(
 
     internal data class PaginationKey(
         val width: Int, val height: Int, val fontSizePx: Float, val lineHeightRatio: Float,
-        val paddingH: Int, val paddingV: Int, val bold: Boolean, val bookSpine: BookSpine?,
+        val paddingH: Int, val paddingV: Int, val bold: Boolean,
     )
 
-    internal fun paginationKey() = PaginationKey(
-        width, height, fontSizePx, lineHeightRatio, paddingH, paddingV, boldEnabled, viewportBookSpine(),
-    )
+    internal fun paginationKey(): PaginationKey {
+        val density = resources.displayMetrics.density
+        val outer = if (viewportBookSpine() != null) {
+            outerPageViewport ?: OuterPageViewport.fallback(density)
+        } else null
+        val measuredFont = if (outer != null && outer.density != density) {
+            (fontSizePx.toDouble() / density * outer.density).toFloat()
+        } else fontSizePx
+        // Quantize subpixel rounding noise so an unchanged SP size gives the
+        // same wrap threshold even between two displays of different densities.
+        val canonicalFont = kotlin.math.round(measuredFont * 1000f) / 1000f
+        return PaginationKey(
+            outer?.pixelWidth ?: width, outer?.pixelHeight ?: height,
+            canonicalFont, lineHeightRatio, paddingH, paddingV, boldEnabled,
+        )
+    }
 
     // Copy renderer state on the UI thread; only the copies are used by the background layout.
     internal fun snapshotPageCounter(
         resolve: (String) -> ByteArray?,
         orientation: Map<String, com.jpnepub.reader.epub.TextOrientation>,
     ): (List<ContentNode>) -> Int {
+        val layout = snapshotPageLayout(resolve, orientation, justifyColumns = false)
+        return { nodes -> layout(nodes).size.coerceAtLeast(1) }
+    }
+
+    internal fun snapshotSpreadCompanion(
+        resolve: (String) -> ByteArray?,
+        orientation: Map<String, com.jpnepub.reader.epub.TextOrientation>,
+    ): (List<ContentNode>) -> List<Page> =
+        snapshotPageLayout(resolve, orientation, justifyColumns = true)
+
+    internal fun setSpreadCompanion(page: Page?) {
+        if (spreadCompanion === page) return
+        spreadCompanion = page
+        invalidate()
+    }
+
+    private fun snapshotPageLayout(
+        resolve: (String) -> ByteArray?,
+        orientation: Map<String, com.jpnepub.reader.epub.TextOrientation>,
+        justifyColumns: Boolean,
+    ): (List<ContentNode>) -> List<Page> {
         val key = paginationKey()
-        val main = Paint(mainPaint)
-        val ruby = Paint(rubyPaint)
+        val main = Paint(mainPaint).apply { textSize = key.fontSizePx }
+        val ruby = Paint(rubyPaint).apply { textSize = key.fontSizePx * .5f }
         val sizes = HashMap<String, Pair<Int, Int>?>()
         return { nodes ->
             VerticalLayoutEngine(
@@ -281,8 +337,7 @@ class VerticalEpubView @JvmOverloads constructor(
                     sizes[src]
                 },
                 textOrientationClasses = orientation,
-                bookSpine = key.bookSpine,
-            ).layout(withNovelParagraphIndents(nodes), justifyColumns = false).pages.size.coerceAtLeast(1)
+            ).layout(withNovelParagraphIndents(nodes), justifyColumns = justifyColumns).pages
         }
     }
 
@@ -294,6 +349,8 @@ class VerticalEpubView @JvmOverloads constructor(
             positionOverride = savedPosition
             pages = emptyList()
             laidOutSpine = null
+            spreadGeometry = null
+            spreadCompanion = null
             requestedSpine = null
             // 直前の章の anchor マップが残ると、次の onSizeChanged で
             // 誤ったページへ飛ぶ原因になる。
@@ -301,9 +358,23 @@ class VerticalEpubView @JvmOverloads constructor(
             return
         }
         requestedSpine = viewportBookSpine()
+        if (requestedSpine == null) {
+            OuterPageViewport.fromViewport(w, h, resources.displayMetrics.density)?.let { measured ->
+                if (measured != outerPageViewport) {
+                    outerPageViewport = measured
+                    onOuterPageViewportChanged?.invoke(measured)
+                }
+            }
+        }
+        val key = paginationKey()
+        if (laidOutKey != key) spreadCompanion = null
+        laidOutKey = key
+        spreadGeometry = requestedSpine?.let { SpreadPageGeometry.fit(w, h, it, key.width, key.height) }
+        mainPaint.textSize = key.fontSizePx
+        rubyPaint.textSize = key.fontSizePx * .5f
         val engine = VerticalLayoutEngine(
-            pageW = w,
-            pageH = h,
+            pageW = key.width,
+            pageH = key.height,
             paint = mainPaint,
             rubyPaint = rubyPaint,
             paddingLeft = paddingH,
@@ -313,12 +384,11 @@ class VerticalEpubView @JvmOverloads constructor(
             lineHeightRatio = lineHeightRatio,
             imageSizeResolver = { src -> resolveImageSize(src) },
             textOrientationClasses = textOrientationClasses,
-            bookSpine = requestedSpine,
         )
         val result = engine.layout(content)
         pages = result.pages
-        laidOutSpine = result.spine
-        spinePaint.shader = result.spine?.let { spine ->
+        laidOutSpine = requestedSpine.takeIf { spreadGeometry != null }
+        spinePaint.shader = laidOutSpine?.let { spine ->
             val colors = if (darkMode) {
                 intArrayOf(0x00000000, 0x0CFFFFFF, 0x62000000, 0x0CFFFFFF, 0x00000000)
             } else {
@@ -345,6 +415,9 @@ class VerticalEpubView @JvmOverloads constructor(
         } else if (pendingStartFromEndInternal && pages.isNotEmpty()) {
             currentPage = pages.size - 1
             pendingStartFromEndInternal = false
+        } else if (pendingInitialPage != null && pages.isNotEmpty()) {
+            currentPage = requireNotNull(pendingInitialPage).coerceIn(0, pages.lastIndex)
+            pendingInitialPage = null
         } else if (savedPosition != null && pages.isNotEmpty()) {
             currentPage = positionIndex.pageContaining(savedPosition)
             // Keep the original logical character even when reflow moved it to mid-page.
@@ -358,34 +431,57 @@ class VerticalEpubView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-        val page = pages.getOrNull(currentPage) ?: return
-        drawPage(canvas, page)
+        val right = pages.getOrNull(currentPage) ?: return
+        val left = pages.getOrNull(currentPage + 1) ?: spreadCompanion
+        drawSpread(canvas, right, left, preview = false)
     }
 
-    internal fun drawAdjacentPreview(canvas: Canvas, next: Boolean) {
-        val page = pages.getOrNull(currentPage + if (next) 1 else -1) ?: return
-        // Unlike glyphs, this renderer decodes images on every draw. Avoid
-        // repeated image decoding while a live gesture is being rendered.
-        if (page.images.isEmpty()) drawPage(canvas, page)
+    internal fun drawAdjacentPreview(canvas: Canvas, next: Boolean, crossChapterLeft: Page? = null) {
+        drawPageIndexPreview(canvas, currentPage + if (next) pageTurnStep() else -pageTurnStep(), crossChapterLeft)
+    }
+
+    internal fun drawPageIndexPreview(canvas: Canvas, index: Int, leftOverride: Page? = null) {
+        val right = pages.getOrNull(index) ?: return
+        drawSpreadPreview(canvas, right, pages.getOrNull(index + 1) ?: leftOverride)
+    }
+
+    internal fun drawSpreadPreview(canvas: Canvas, right: Page?, left: Page?) {
+        drawSpread(canvas, right, left, preview = true)
+    }
+
+    private fun drawSpread(canvas: Canvas, right: Page?, left: Page?, preview: Boolean) {
+        val geometry = spreadGeometry
+        if (geometry == null) {
+            if (right != null && (!preview || right.images.isEmpty())) drawPage(canvas, right)
+            return
+        }
+        drawBookSpine(canvas)
+        for ((page, target) in listOf(right to geometry.right, left to geometry.left)) {
+            // Avoid decoding book images repeatedly on every drag frame.
+            if (page == null || (preview && page.images.isNotEmpty())) continue
+            canvas.withSave {
+                translate(target.x, target.y)
+                scale(target.scale, target.scale)
+                // Match the physical cover viewport's clipping exactly; leaves
+                // and the gutter can never be overdrawn by a tall/large glyph.
+                val key = requireNotNull(laidOutKey)
+                clipRect(0f, 0f, key.width.toFloat(), key.height.toFloat())
+                drawPage(this, page)
+            }
+        }
     }
 
     private fun drawPage(canvas: Canvas, page: Page) {
-        drawBookSpine(canvas, page)
-        for (img in page.images) {
-            drawImage(canvas, img)
-        }
-        for (g in page.glyphs) {
-            drawGlyph(canvas, g)
-        }
+        for (img in page.images) drawImage(canvas, img)
+        for (g in page.glyphs) drawGlyph(canvas, g)
     }
 
     internal fun drawBookSpineExtension(canvas: Canvas, top: Float, bottom: Float) {
-        if (top < bottom) pages.getOrNull(currentPage)?.let { drawBookSpine(canvas, it, top, bottom) }
+        if (top < bottom && pages.isNotEmpty()) drawBookSpine(canvas, top, bottom)
     }
 
-    private fun drawBookSpine(canvas: Canvas, page: Page, top: Float = 0f, bottom: Float = height.toFloat()) {
+    private fun drawBookSpine(canvas: Canvas, top: Float = 0f, bottom: Float = height.toFloat()) {
         val spine = laidOutSpine ?: return
-        if (page.glyphs.isEmpty() || page.images.any { it.bounds.right > spine.left && it.bounds.left < spine.right }) return
         canvas.drawRect(spine.left, top, spine.right, bottom, spinePaint)
     }
 
@@ -576,6 +672,8 @@ class VerticalEpubView @JvmOverloads constructor(
     // --- 公開ページ操作 API ---
     fun pageCount(): Int = pages.size.coerceAtLeast(1)
     fun currentPageIndex(): Int = currentPage
+    fun usesBookSpread(): Boolean = spreadGeometry != null
+    fun pageTurnStep(): Int = if (usesBookSpread()) 2 else 1
 
     fun captureReadingPosition(): VerticalReadingPosition? {
         if (!hasChapter) return null
@@ -586,6 +684,7 @@ class VerticalEpubView @JvmOverloads constructor(
         if (!hasChapter) return
         pendingAnchorId = null
         pendingStartFromEndInternal = false
+        pendingInitialPage = null
         if (pages.isEmpty()) {
             positionOverride = position
             return

@@ -210,6 +210,13 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
         postDelayed(timeout, 1500L)
     }
 
+    internal fun rejectPendingTurn() {
+        if (!waiting) return
+        waiting = false
+        removeCallbacks(timeout)
+        animateTo(0f)
+    }
+
     fun pageReady() {
         if (!waiting) return
         waiting = false

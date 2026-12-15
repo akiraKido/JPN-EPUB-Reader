@@ -2,15 +2,19 @@ package com.jpnepub.reader.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.View
+import android.view.Menu
+import android.view.MenuItem
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.core.view.WindowCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.jpnepub.reader.databinding.ActivityMainBinding
-import com.jpnepub.reader.epub.EpubBook
+import com.jpnepub.reader.R
 import com.jpnepub.reader.epub.EpubParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,6 +26,7 @@ class MainActivity : AppCompatActivity() {
     private val bookList = mutableListOf<BookEntry>()
     private lateinit var adapter: BookshelfAdapter
     private lateinit var bookshelf: BookshelfStore
+    private lateinit var palette: BookshelfPalette
 
     data class BookEntry(
         val title: String,
@@ -44,7 +49,8 @@ class MainActivity : AppCompatActivity() {
 
         bookshelf = BookshelfStore(getSharedPreferences("bookshelf", MODE_PRIVATE))
         bookList.addAll(bookshelf.read())
-        adapter = BookshelfAdapter(bookList) { entry ->
+        palette = BookshelfPalette.resolve(this, AppTheme.isDark(this))
+        adapter = BookshelfAdapter(bookList, palette) { entry ->
             launchReader(entry.uri)
         }
         binding.bookshelfRecycler.layoutManager = LinearLayoutManager(this)
@@ -54,10 +60,50 @@ class MainActivity : AppCompatActivity() {
             openFileLauncher.launch(arrayOf("application/epub+zip", "application/octet-stream"))
         }
 
+        applyBookshelfPalette()
         updateEmptyState()
 
         // Handle intent (e.g., "Open with")
         handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val dark = AppTheme.isDark(this)
+        if (palette.isDark != dark) {
+            palette = BookshelfPalette.resolve(this, dark)
+            adapter.updatePalette(palette)
+        }
+        applyBookshelfPalette()
+    }
+
+    private fun applyBookshelfPalette() = with(binding) {
+        root.setBackgroundColor(palette.background)
+        root.setHeaderColor(palette.header)
+        bookshelfAppBar.setBackgroundColor(palette.header)
+        toolbar.setBackgroundColor(palette.header)
+        toolbar.setTitleTextColor(palette.onHeader)
+        emptyText.setTextColor(palette.secondary)
+        fabOpen.backgroundTintList = ColorStateList.valueOf(palette.add)
+        fabOpen.imageTintList = ColorStateList.valueOf(palette.onHeader)
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = false // light icons on either dark-brown header
+            isAppearanceLightNavigationBars = !palette.isDark
+        }
+        Unit
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.bookshelf_menu, menu)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.action_bookshelf_settings) {
+            startActivity(Intent(this, SettingsActivity::class.java))
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
     override fun onNewIntent(intent: Intent) {

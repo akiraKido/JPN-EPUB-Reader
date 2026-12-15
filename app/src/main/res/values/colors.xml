@@ -8,4 +8,11 @@
     <color name="reader_text">#1A1A1A</color>
     <color name="reader_bg_dark">#1E1E1E</color>
     <color name="reader_text_dark">#E0E0E0</color>
+    <color name="bookshelf_secondary">#59504B</color>
+    <color name="bookshelf_tertiary">#6B605B</color>
+    <color name="bookshelf_header_dark">#352822</color>
+    <color name="bookshelf_card_dark">#292523</color>
+    <color name="bookshelf_secondary_dark">#C7BEB9</color>
+    <color name="bookshelf_tertiary_dark">#B2A5A0</color>
+    <color name="bookshelf_add_dark">#64473B</color>
 </resources>

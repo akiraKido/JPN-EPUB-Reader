@@ -3,7 +3,6 @@ package com.jpnepub.reader.vrender
 import android.graphics.Paint
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,9 +47,9 @@ class BookSpineTest {
             view.setChapter(body, { null })
             view.jumpToPage(3)
             val old = requireNotNull(view.captureReadingPosition())
-            assertNull(view.paginationKey().bookSpine)
+            assertTrue(!view.usesBookSpread())
             view.layout(0, 0, px(660), px(740))
-            assertNotNull(view.paginationKey().bookSpine)
+            assertTrue(view.usesBookSpread())
             assertEquals(old.glyphOffset, view.captureReadingPosition()?.glyphOffset)
             assertEquals(view.pageCount(), view.snapshotPageCounter({ null }, emptyMap())(body))
         }
