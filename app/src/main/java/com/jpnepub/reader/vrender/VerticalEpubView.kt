@@ -96,6 +96,7 @@ class VerticalEpubView @JvmOverloads constructor(
     private var outerPageViewport: OuterPageViewport? = null
     private var laidOutKey: PaginationKey? = null
     private var requestedSpine: BookSpine? = null
+    private var laidOutWindowTop = -1
     private val spineLocation = IntArray(2)
     private val windowLocation = IntArray(2)
 
@@ -256,10 +257,19 @@ class VerticalEpubView @JvmOverloads constructor(
         return BookSpine.forViewport(width, height, center, resources.displayMetrics.density)
     }
 
+    private fun viewportWindowTop(): Int {
+        if (!isAttachedToWindow) return top.coerceAtLeast(0)
+        rootView.getLocationInWindow(windowLocation)
+        getLocationInWindow(spineLocation)
+        return (spineLocation[1] - windowLocation[1]).coerceAtLeast(0)
+    }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        // Side insets can move the viewport without changing its size.
-        if (requestedSpine != viewportBookSpine()) relayout()
+        // Insets can move the viewport without changing its size.
+        if (requestedSpine != viewportBookSpine() || laidOutWindowTop != viewportWindowTop()) {
+            relayout()
+        }
     }
 
     internal data class PaginationKey(
@@ -352,14 +362,16 @@ class VerticalEpubView @JvmOverloads constructor(
             spreadGeometry = null
             spreadCompanion = null
             requestedSpine = null
+            laidOutWindowTop = -1
             // 直前の章の anchor マップが残ると、次の onSizeChanged で
             // 誤ったページへ飛ぶ原因になる。
             anchorPages = emptyMap()
             return
         }
         requestedSpine = viewportBookSpine()
+        laidOutWindowTop = viewportWindowTop()
         if (requestedSpine == null) {
-            OuterPageViewport.fromViewport(w, h, resources.displayMetrics.density)?.let { measured ->
+            OuterPageViewport.fromViewport(w, h, resources.displayMetrics.density, laidOutWindowTop)?.let { measured ->
                 if (measured != outerPageViewport) {
                     outerPageViewport = measured
                     onOuterPageViewportChanged?.invoke(measured)
@@ -369,7 +381,11 @@ class VerticalEpubView @JvmOverloads constructor(
         val key = paginationKey()
         if (laidOutKey != key) spreadCompanion = null
         laidOutKey = key
-        spreadGeometry = requestedSpine?.let { SpreadPageGeometry.fit(w, h, it, key.width, key.height) }
+        spreadGeometry = requestedSpine?.let { spine ->
+            SpreadPageGeometry.fit(
+                w, h, spine, key.width, key.height, outerPageViewport?.pixelTop, laidOutWindowTop,
+            )
+        }
         mainPaint.textSize = key.fontSizePx
         rubyPaint.textSize = key.fontSizePx * .5f
         val engine = VerticalLayoutEngine(

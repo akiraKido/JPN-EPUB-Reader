@@ -20,6 +20,27 @@ class CanonicalSpreadTest {
         assertTrue(g.right.y + 2340 * g.right.scale <= 2184f)
     }
 
+    @Test fun coverTopIsPreservedWhenTheInnerSafeAreaIsSmaller() {
+        val coverTop = 132
+        val innerTop = 60
+        val g = requireNotNull(SpreadPageGeometry.fit(
+            2048, 1320, BookSpine(1008f, 1040f), 1248, 1600, coverTop, innerTop,
+        ))
+        assertTrue(g.right.y > 0)
+        assertEquals(coverTop * g.right.scale, innerTop + g.right.y, .001f)
+        assertEquals(g.right.y, g.left.y, 0f)
+        assertTrue(g.right.y + 1600 * g.right.scale <= 1320.001f)
+    }
+
+    @Test fun matchingTheCoverNeverDrawsOutsideTheInnerSafeArea() {
+        val spine = BookSpine(980f, 1020f)
+        val short = requireNotNull(SpreadPageGeometry.fit(2000, 700, spine, 878, 1200, 116, 18))
+        assertEquals(116 * short.right.scale, 18 + short.right.y, .001f)
+        assertEquals(700f, short.right.y + 1200 * short.right.scale, .001f)
+        val inset = requireNotNull(SpreadPageGeometry.fit(2000, 700, spine, 878, 1200, 40, 95))
+        assertEquals(0f, inset.right.y, 0f)
+    }
+
     @Test fun openedAndClosedUseExactlyTheSamePagesAndPosition() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val reader = VerticalEpubView(InstrumentationRegistry.getInstrumentation().targetContext)

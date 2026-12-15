@@ -223,9 +223,10 @@ class ReaderActivity : AppCompatActivity() {
         val storedWidth = pageViewport.getFloat("width_dp", 0f)
         val storedHeight = pageViewport.getFloat("height_dp", 0f)
         val storedDensity = pageViewport.getFloat("density", 0f)
+        val storedTop = pageViewport.getFloat("top_dp", Float.NaN).takeIf { it in 0f..240f }
         var stored = if (storedWidth in 160f..1600f && storedHeight in 200f..2400f &&
             storedDensity in .5f..8f) {
-            OuterPageViewport(storedWidth, storedHeight, storedDensity)
+            OuterPageViewport(storedWidth, storedHeight, storedDensity, storedTop)
         } else null
         binding.verticalView.setOuterPageViewport(stored)
         binding.verticalView.onOuterPageViewportChanged = { measured ->
@@ -235,6 +236,7 @@ class ReaderActivity : AppCompatActivity() {
                     .putFloat("width_dp", measured.widthDp)
                     .putFloat("height_dp", measured.heightDp)
                     .putFloat("density", measured.density)
+                    .putFloat("top_dp", measured.topDp ?: Float.NaN)
                     .apply()
             }
         }
