@@ -172,8 +172,12 @@ internal object ImageRoleClassifier {
         input: Input,
         scores: ScoreBoard,
     ) {
-        val sandwiched = input.prevNode is ContentNode.TextRun &&
-            input.nextNode is ContentNode.TextRun
+        fun textLength(node: ContentNode?) = when (node) {
+            is ContentNode.TextRun -> node.text.length
+            is ContentNode.Ruby -> node.base.length
+            else -> null
+        }
+        val sandwiched = textLength(input.prevNode) != null && textLength(input.nextNode) != null
         if (input.inlineInText || sandwiched) {
             scores.addGaiji(40)
             scores.addFull(-25)
@@ -183,8 +187,7 @@ internal object ImageRoleClassifier {
             input.prevNode is ContentNode.LineBreak ||
             input.prevNode is ContentNode.PageBreak ||
             input.prevNode == null
-        val littleAfter = input.nextNode is ContentNode.TextRun &&
-            (input.nextNode as ContentNode.TextRun).text.length <= 8
+        val littleAfter = (textLength(input.nextNode) ?: Int.MAX_VALUE) <= 8
         if (blockStandalone && (input.nextNode == null || littleAfter || input.nextNode is ContentNode.ParaBreak)) {
             scores.addFull(15)
             scores.addHalf(10)

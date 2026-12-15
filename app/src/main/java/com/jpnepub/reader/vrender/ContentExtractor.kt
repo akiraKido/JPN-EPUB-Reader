@@ -31,6 +31,8 @@ class ContentExtractor {
      *   → [isNotBlank] でそのようなランを捨てるのと、先頭末尾の半角スペースを削る。
      */
     private fun sanitizeExtractedText(raw: String): String {
+        // 総ルビの本では章ごとに何万回も呼ばれる。整形空白のない親字・読みはそのまま使う。
+        if (raw.none { it.isWhitespace() }) return raw
         var s = raw
             .replace(Regex("[\\u0009\\u000A\\u000D]+"), "")
             .replace(Regex(" +"), " ")
@@ -60,7 +62,10 @@ class ContentExtractor {
 
         val textBuffer = StringBuilder()
         var skipDepth = 0        // <script> / <style> 内はスキップ
-        // ルビは表示しない方針。<rt>/<rp> の内容だけは破棄したいので、そこだけフラグ管理する。
+        // 親字と読みを分けて収集する。rp はルビ非対応環境用の括弧なので捨てる。
+        val rubyBase = StringBuilder()
+        val rubyReading = StringBuilder()
+        var sawRt = false
         var inRt = false
         var inRp = false
         var rubyDepth = 0
@@ -124,6 +129,21 @@ class ContentExtractor {
             textBuffer.clear()
         }
 
+        fun flushRuby() {
+            val base = sanitizeExtractedText(rubyBase.toString())
+            val reading = sanitizeExtractedText(rubyReading.toString())
+            if (base.isNotBlank()) {
+                when {
+                    headingLevel != 0 -> headingParts.add(ContentNode.HeadingPart.Text(base, reading))
+                    reading.isNotBlank() -> nodes.add(ContentNode.Ruby(base, reading))
+                    else -> nodes.add(ContentNode.TextRun(base, currentCssClass()))
+                }
+            }
+            rubyBase.clear()
+            rubyReading.clear()
+            sawRt = false
+        }
+
         fun emitParaBreak() {
             flushText()
             if (nodes.isNotEmpty() && nodes.last() !is ContentNode.ParaBreak) {
@@ -161,14 +181,19 @@ class ContentExtractor {
                         val elemClass = if (skipDepth == 0) {
                             (parser.getAttributeValue(null, "class") ?: "").trim().lowercase()
                         } else ""
+                        // ルビ開始前の本文には ruby 自身の class を付けない。
+                        if (name == "ruby") {
+                            if (rubyDepth > 0) flushRuby()
+                            if (headingLevel != 0) flushHeadingText() else flushText()
+                        }
                         classStack.addLast(elemClass)
                         when (name) {
                             "script", "style", "head" -> skipDepth++
-                            "ruby" -> {
-                                flushText()
-                                rubyDepth++
+                            "ruby" -> rubyDepth++
+                            "rt" -> {
+                                inRt = true
+                                if (rubyDepth > 0) sawRt = true
                             }
-                            "rt" -> inRt = true
                             "rp" -> inRp = true
                             "rb" -> inRb = true
                             "br" -> {
@@ -191,10 +216,11 @@ class ContentExtractor {
                             "img" -> {
                                 val src = parser.getAttributeValue(null, "src") ?: ""
                                 val cssClass = parser.getAttributeValue(null, "class") ?: ""
-                                if (footnoteAnchorDepth == 0 && src.isNotEmpty() && !src.startsWith("data:")) {
+                                if (!inRt && !inRp && footnoteAnchorDepth == 0 && src.isNotEmpty() && !src.startsWith("data:")) {
+                                    if (rubyDepth > 0) flushRuby()
                                     val resolved = resolveRelativePath(chapterDir, src)
                                     if (headingLevel == 0) {
-                                        val inlineInText = textBuffer.isNotEmpty() || inRb
+                                        val inlineInText = textBuffer.isNotEmpty() || inRb || rubyDepth > 0
                                         flushText()
                                         val wrapperClass = blockClassStack.lastOrNull() ?: ""
                                         nodes.add(
@@ -219,10 +245,11 @@ class ContentExtractor {
                                     ?: parser.getAttributeValue("http://www.w3.org/1999/xlink", "href")
                                     ?: ""
                                 val cssClass = parser.getAttributeValue(null, "class") ?: ""
-                                if (footnoteAnchorDepth == 0 && href.isNotEmpty() && !href.startsWith("data:")) {
+                                if (!inRt && !inRp && footnoteAnchorDepth == 0 && href.isNotEmpty() && !href.startsWith("data:")) {
+                                    if (rubyDepth > 0) flushRuby()
                                     val resolved = resolveRelativePath(chapterDir, href)
                                     if (headingLevel == 0) {
-                                        val inlineInText = textBuffer.isNotEmpty() || inRb
+                                        val inlineInText = textBuffer.isNotEmpty() || inRb || rubyDepth > 0
                                         flushText()
                                         val wrapperClass = blockClassStack.lastOrNull() ?: ""
                                         nodes.add(
@@ -325,7 +352,7 @@ class ContentExtractor {
                         when (name) {
                             "script", "style", "head" -> if (skipDepth > 0) skipDepth--
                             "ruby" -> {
-                                flushText()
+                                flushRuby()
                                 if (rubyDepth > 0) rubyDepth--
                             }
                             "rt" -> inRt = false
@@ -374,8 +401,18 @@ class ContentExtractor {
                             // <script>/<style>/<head> 内はスキップ
                         } else if (footnoteAnchorDepth > 0) {
                             // 脚注参照リンクの中身 ("（13）" など) は捨てる
-                        } else if (inRt || inRp) {
-                            // ルビのよみがな (<rt>) / 括弧 (<rp>) は表示しない
+                        } else if (inRp) {
+                            // 代替表示用の括弧は捨てる。
+                        } else if (inRt) {
+                            if (rubyDepth > 0) rubyReading.append(parser.text.orEmpty())
+                        } else if (rubyDepth > 0) {
+                            val part = parser.text.orEmpty()
+                            // 同じ ruby 内に「親字・rt・親字・rt」が続く場合は個別に対応させる。
+                            // rb/rt 間の整形用空白で親字と読みを分断しない。
+                            if (part.isNotBlank()) {
+                                if (sawRt) flushRuby()
+                                rubyBase.append(part)
+                            }
                         } else if (headingLevel > 0) {
                             // 見出しは別バッファへ
                             headingBuffer.append(parser.text ?: "")
@@ -390,6 +427,7 @@ class ContentExtractor {
             // パーサ途中で壊れても、そこまでのノードを返す
         }
 
+        if (rubyDepth > 0) flushRuby()
         flushText()
         // 末尾の冗長 ParaBreak / PageBreak を落とす
         while (nodes.isNotEmpty() &&

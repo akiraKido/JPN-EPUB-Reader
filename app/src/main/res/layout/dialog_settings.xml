@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
 <LinearLayout
-    xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
@@ -76,8 +79,37 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="右から左にめくる（縦書き向け）"
+        android:text="@string/rtl_swipe"
         android:checked="true" />
+
+    <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/switchAnimateTurns"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="@string/animate_turns" />
+
+    <RadioGroup
+        android:id="@+id/turnStyles"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="12dp">
+
+        <RadioButton
+            android:id="@+id/styleSlide"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/slide" />
+
+        <RadioButton
+            android:id="@+id/stylePaper"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/paper" />
+    </RadioGroup>
 
     <!-- Dark mode -->
     <com.google.android.material.switchmaterial.SwitchMaterial
@@ -98,3 +130,4 @@
         android:checked="false" />
 
 </LinearLayout>
+</ScrollView>

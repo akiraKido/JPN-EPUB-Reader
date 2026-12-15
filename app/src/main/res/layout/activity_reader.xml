@@ -1,34 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout
+<com.jpnepub.reader.ui.ReaderSurfaceLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/reader_bg">
 
-    <WebView
-        android:id="@+id/webView"
+    <com.jpnepub.reader.ui.PageTurnLayout
+        android:id="@+id/pager"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:visibility="gone" />
+        android:layout_marginTop="24dp"
+        android:layout_marginBottom="24dp">
 
-    <com.jpnepub.reader.vrender.VerticalEpubView
-        android:id="@+id/verticalView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone" />
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
 
-    <com.jpnepub.reader.manga.MangaView
-        android:id="@+id/mangaView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone" />
+        <com.jpnepub.reader.vrender.VerticalEpubView
+            android:id="@+id/verticalView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <com.jpnepub.reader.manga.MangaView
+            android:id="@+id/mangaView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+    </com.jpnepub.reader.ui.PageTurnLayout>
+
+    <TextClock
+        android:id="@+id/readerClock"
+        android:layout_width="wrap_content"
+        android:layout_height="24dp"
+        android:layout_gravity="top|left"
+        android:paddingLeft="12dp"
+        android:gravity="center_vertical"
+        android:format12Hour="h:mm a"
+        android:format24Hour="HH:mm"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/bookProgress"
+        android:layout_width="wrap_content"
+        android:layout_height="24dp"
+        android:layout_gravity="bottom|left"
+        android:paddingLeft="12dp"
+        android:gravity="center_vertical"
+        android:maxLines="1"
+        android:textSize="12sp" />
 
     <!-- Top overlay bar -->
     <LinearLayout
         android:id="@+id/topBar"
+        android:layout_marginTop="24dp"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
+        android:clickable="true"
         android:background="#CC5D4037"
         android:padding="8dp"
         android:gravity="center_vertical"
@@ -78,10 +110,12 @@
     <!-- Bottom navigation bar -->
     <LinearLayout
         android:id="@+id/bottomBar"
+        android:layout_marginBottom="24dp"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:orientation="horizontal"
+        android:clickable="true"
         android:background="#CC5D4037"
         android:padding="8dp"
         android:gravity="center_vertical"
@@ -123,4 +157,4 @@
         android:layout_gravity="center"
         android:visibility="gone" />
 
-</FrameLayout>
+</com.jpnepub.reader.ui.ReaderSurfaceLayout>

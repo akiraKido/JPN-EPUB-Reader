@@ -1,8 +1,11 @@
 package com.jpnepub.reader.vrender
 
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import com.jpnepub.reader.epub.TextOrientation
+import java.text.BreakIterator
+import java.util.Locale
 
 /**
  * 縦書き組版エンジン。
@@ -29,6 +32,8 @@ data class PositionedGlyph(
     val isRuby: Boolean,    // ルビ小文字として描画するか
     val sizeScale: Float = 1.0f, // フォントサイズ倍率 (見出しで 1.0 より大)
     val bold: Boolean = false,   // 明示的に太字で描画するか (見出し)
+    // 90°回転する横組みラン。値は比例幅で計った送り、y はラン先頭の座標。
+    val sidewaysAdvance: Float? = null,
 )
 
 data class PositionedImage(
@@ -48,6 +53,7 @@ data class Page(
 data class LayoutResult(
     val pages: List<Page>,
     val anchors: Map<String, Int>,
+    val spine: BookSpine? = null,
 )
 
 /**
@@ -57,6 +63,26 @@ data class LayoutResult(
  *  HALFPAGE … 本文挿絵。本文領域の縦横とも半分以内で中央配置。
  */
 private enum class ImageClass { GAIJI, FULLPAGE, HALFPAGE }
+
+/** A glyph, a gaiji cell, or an entire ruby group plus the cursor after it. */
+private data class InlineUnit(
+    val first: Int,
+    val last: Int,
+    val span: Float,
+    val extent: Float, // deepest baseline + descent relative to the unit's first baseline
+    val nextIndex: Int,
+    val nextOffset: Int = 0,
+)
+private const val OBJECT_REPLACEMENT = 0xfffc
+
+/** One unit for justification; its internal geometry is never stretched. */
+private data class ColumnCluster(
+    val first: Int,
+    val last: Int,
+    val bottom: Float,
+    val glyphCount: Int,
+    val imageCount: Int,
+)
 
 class VerticalLayoutEngine(
     private val pageW: Int,
@@ -86,9 +112,10 @@ class VerticalLayoutEngine(
      * 返すため、これ以上回すと二重回転になる）。
      */
     private val textOrientationClasses: Map<String, TextOrientation> = emptyMap(),
+    private val bookSpine: BookSpine? = null,
 ) {
 
-    fun layout(content: List<ContentNode>): LayoutResult {
+    fun layout(content: List<ContentNode>, justifyColumns: Boolean = true): LayoutResult {
         val pages = mutableListOf<Page>()
         val anchors = HashMap<String, Int>()
         val fontSize = paint.textSize
@@ -106,8 +133,9 @@ class VerticalLayoutEngine(
         val rightEdge = (pageW - paddingRight).toFloat()
         val leftEdge = paddingLeft.toFloat()
 
-        // 各カラムの中心Xは rightEdge - fontSize/2 から始め、columnWidth ずつ左へ
-        val firstColCenterX = rightEdge - fontSize / 2f
+        val grid = VerticalColumnGrid.fit(
+            pageW.toFloat(), leftEdge, rightEdge, fontSize, rubyGap + rubySize, columnWidth, bookSpine,
+        )
 
         // 基字ベースライン補正: CENTER揃え + 上端を topEdge に合わせたいので
         // fontMetrics を見てアセント分下げる
@@ -115,21 +143,82 @@ class VerticalLayoutEngine(
         val ascent = -fm.ascent
         val firstRowBaseline = topEdge + ascent
 
+        // Small kana use the same font size; only their trailing white space
+        // gets a mild optical trim. Cache each ink-bound shift once per layout.
+        val smallKanaTrim = minOf(fontSize * .12f, advance * .15f)
+        val smallKanaOffsets = HashMap<Int, Float>()
+        val smallKanaBounds = Rect()
+        fun kanaAdvance(cp: Int, scale: Float): Float =
+            if (scale == 1f && isOpticalSmallKana(cp)) advance - smallKanaTrim else advance * scale
+
+        fun smallKanaYShift(cp: Int, text: String): Float = smallKanaOffsets.getOrPut(cp) {
+            paint.getTextBounds(text, 0, text.length, smallKanaBounds)
+            minOf(fontSize * .06f, (fm.descent - smallKanaBounds.bottom).coerceAtLeast(0f))
+        }
+
         var currentGlyphs = mutableListOf<PositionedGlyph>()
         var currentImages = mutableListOf<PositionedImage>()
         var colIndex = 0              // 現ページ内の何本目のカラムか (0 = 右端)
         var rowY = firstRowBaseline   // 次に置くベースラインY
         var isFirstGlyphOfColumn = true
 
-        fun currentColumnCenterX(): Float = firstColCenterX - columnWidth * colIndex
+        fun currentColumnCenterX(): Float = grid.centerAt(colIndex, columnWidth)
 
-        fun startNewColumn() {
+        var bodyColumn = true
+        val clusters = ArrayList<ColumnCluster>()
+
+        fun rememberCluster(first: Int, last: Int, bottom: Float, glyphs: Int = 1, images: Int = 0) {
+            if (justifyColumns && bodyColumn) clusters.add(ColumnCluster(first, last, bottom, glyphs, images))
+        }
+
+        fun justifyWrappedColumn() {
+            if (clusters.size < 3) return
+            val slack = bottomEdge - clusters.maxOf { it.bottom }
+            if (slack <= 0.001f || slack > (bottomEdge - topEdge) * 0.18f) return
+
+            // Do not open a gap next to indentation/space or inside a 禁則 pair.
+            fun canExpand(i: Int): Boolean {
+                val left = clusters[i - 1].last
+                val right = clusters[i].first
+                return !Kinsoku.isSpace(left) && !Kinsoku.isSpace(right) &&
+                    !isOpticalSmallKana(left) && !Kinsoku.keepTogether(left, right)
+            }
+            val gaps = (1 until clusters.size).count(::canExpand)
+            if (gaps == 0) return
+            // A very early wrap (e.g. before a long English word) is better left
+            // ragged than stretched until the spacing looks unnatural.
+            val extra = slack / gaps
+            if (extra > fontSize * 0.14f) return
+
+            var glyph = currentGlyphs.size - clusters.sumOf { it.glyphCount }
+            var image = currentImages.size - clusters.sumOf { it.imageCount }
+            var expandedGaps = 0
+            for ((index, cluster) in clusters.withIndex()) {
+                if (index > 0 && canExpand(index)) expandedGaps++
+                val dy = extra * expandedGaps
+                repeat(cluster.glyphCount) {
+                    if (dy != 0f) currentGlyphs[glyph] = currentGlyphs[glyph].let { it.copy(y = it.y + dy) }
+                    glyph++
+                }
+                repeat(cluster.imageCount) {
+                    if (dy != 0f) {
+                        val item = currentImages[image]
+                        val bounds = RectF(item.bounds).apply { offset(0f, dy) }
+                        currentImages[image] = item.copy(bounds = bounds)
+                    }
+                    image++
+                }
+            }
+        }
+
+        fun startNewColumn(automatic: Boolean = false) {
+            if (automatic) justifyWrappedColumn()
+            clusters.clear()
             colIndex++
             rowY = firstRowBaseline
             isFirstGlyphOfColumn = true
-            // カラムがページ左端を超えたらページ確定して次ページへ
-            val nextCenter = firstColCenterX - columnWidth * colIndex
-            if (nextCenter - fontSize / 2f < leftEdge) {
+            // ページ途中の文章量にかかわらず、同じカラム数・座標を使う。
+            if (colIndex >= grid.count) {
                 pages.add(Page(currentGlyphs, currentImages))
                 currentGlyphs = mutableListOf()
                 currentImages = mutableListOf()
@@ -138,12 +227,11 @@ class VerticalLayoutEngine(
             }
         }
 
-        fun advanceOneChar() {
-            rowY += advance
+        fun advanceOneChar(distance: Float = advance) {
+            rowY += distance
             isFirstGlyphOfColumn = false
-            if (rowY + fm.descent > bottomEdge) {
-                startNewColumn()
-            }
+            // Defer wrapping until the next visible unit. We need to distinguish
+            // soft wraps from explicit (or exactly full final) paragraph endings.
         }
 
         fun indentIfParagraphStart(firstCharInPara: Boolean) {
@@ -166,129 +254,369 @@ class VerticalLayoutEngine(
             pendingAnchorIds.clear()
         }
 
+        val rubyFm = rubyPaint.fontMetrics
+
+        val sidewaysPaint by lazy {
+            Paint(paint).apply {
+                fontFeatureSettings = null
+                textAlign = Paint.Align.LEFT
+            }
+        }
+
+        fun horizontalPaint(scale: Float, bold: Boolean) = sidewaysPaint.apply {
+            textSize = fontSize * scale
+            isFakeBoldText = paint.isFakeBoldText || bold
+        }
+
+        val metricsTolerance = 0.001f
+
+        fun rubyPitch(baseCount: Int, readingCount: Int, scale: Float): Float =
+            maxOf(advance * scale, rubySize * 0.72f * readingCount / baseCount)
+
+        fun classifyImage(nodeIndex: Int, node: ContentNode.Image, dims: Pair<Int, Int>?) =
+            ImageRoleClassifier.classify(
+                ImageRoleClassifier.Input(
+                    cssClass = node.cssClass,
+                    wrapperClass = node.wrapperClass,
+                    inlineInText = node.inlineInText,
+                    dims = dims,
+                    prevNode = content.getOrNull(nodeIndex - 1),
+                    nextNode = content.getOrNull(nodeIndex + 1),
+                )
+            )
+
+        // Reserve the whole no-break chain before putting any glyphs on a page. A
+        // rollback after drawing would have to move ruby, images and resolved anchors
+        // too. If an unusually short window cannot hold the chain, preserve the text
+        // and let it wrap normally instead of overflowing or emitting empty pages.
+        fun reserveInline(
+            index: Int, offset: Int, last: Int, span: Float, extent: Float,
+            peek: (Int, Int) -> InlineUnit?,
+            peekSized: ((Int, Int) -> InlineUnit?)? = null,
+        ) {
+            if (isFirstGlyphOfColumn) return
+            val available = bottomEdge - rowY
+            val full = bottomEdge - firstRowBaseline
+            var used = span
+            var end = extent
+            var prev = last
+            var cursorIndex = index
+            var cursorOffset = offset
+            var next = peek(cursorIndex, cursorOffset)
+            while (next != null) {
+                var spaces = 0f
+                while (next != null && Kinsoku.isSpace(next.first)) {
+                    spaces += next.span
+                    if (used + spaces > full + metricsTolerance) return
+                    cursorIndex = next.nextIndex
+                    cursorOffset = next.nextOffset
+                    next = peek(cursorIndex, cursorOffset)
+                }
+                if (next == null || !Kinsoku.keepTogether(prev, next.first)) break
+                if (peekSized != null && isSidewaysCandidate(next.first)) {
+                    next = peekSized(cursorIndex, cursorOffset) ?: next
+                }
+                end = maxOf(end, used + spaces + next.extent)
+                if (end > full + metricsTolerance) return
+                used += spaces + next.span
+                prev = next.last
+                cursorIndex = next.nextIndex
+                cursorOffset = next.nextOffset
+                next = peek(cursorIndex, cursorOffset)
+            }
+            if (end > available + metricsTolerance && end <= full + metricsTolerance) startNewColumn(automatic = true)
+        }
+
+        fun peekText(text: String, index: Int, offset: Int, scale: Float,
+            cssClass: String = "", measureLatin: Boolean = false,
+        ): InlineUnit? {
+            var p = offset
+            while (p < text.length && Kinsoku.skipTextControl(text[p])) p++
+            if (p == text.length) return null
+            val cp = text.codePointAt(p)
+            if (measureLatin && isSidewaysCandidate(cp)) {
+                val end = sidewaysEnd(text, p, textOrientation(cssClass))
+                if (end > p) {
+                    val sample = text.substring(p, end)
+                    val words = BreakIterator.getLineInstance(Locale.ENGLISH).apply { setText(sample) }
+                    val widthEnd = sample.substring(0, words.following(0)).trimEnd(' ').length
+                    if (widthEnd > 0) {
+                        val span = horizontalPaint(scale, bold = scale != 1f).measureText(sample, 0, widthEnd)
+                        return InlineUnit(cp, sample.codePointBefore(widthEnd), span, span - ascent, index, p + widthEnd)
+                    }
+                }
+            }
+            return InlineUnit(cp, cp, kanaAdvance(cp, scale), fm.descent * scale, index, p + Character.charCount(cp))
+        }
+
+        fun peekRuby(base: String, reading: String, index: Int, scale: Float): InlineUnit? {
+            val count = base.codePointCount(0, base.length)
+            if (count == 0) return null
+            val span = count * rubyPitch(count, reading.codePointCount(0, reading.length), scale)
+            val extent = span - advance * scale + fm.descent * scale
+            return InlineUnit(base.codePointAt(0), base.codePointBefore(base.length), span, extent, index + 1)
+        }
+
+        fun peekBody(index: Int, offset: Int, measureLatin: Boolean = false): InlineUnit? {
+            var i = index
+            var p = offset
+            while (i < content.size) {
+                when (val node = content[i]) {
+                    is ContentNode.TextRun -> peekText(node.text, i, p, 1f, node.cssClass, measureLatin)?.let { return it }
+                    is ContentNode.Ruby -> peekRuby(node.base, node.ruby, i, 1f)?.let { return it }
+                    is ContentNode.Anchor -> Unit // zero width; resolve only upon placement
+                    is ContentNode.Image -> when (classifyImage(i, node, imageSizeResolver(node.src))) {
+                        ImageRoleClassifier.Role.GAIJI -> return InlineUnit(
+                            OBJECT_REPLACEMENT, OBJECT_REPLACEMENT, advance, fm.descent, i + 1
+                        )
+                        ImageRoleClassifier.Role.SKIP -> Unit
+                        else -> return null
+                    }
+                    else -> return null // don't move content across explicit breaks/headings
+                }
+                i++
+                p = 0
+            }
+            return null
+        }
+
+        fun prepareBodyInline(
+            index: Int, nextOffset: Int, last: Int, span: Float = advance, extent: Float = fm.descent,
+        ) = reserveInline(index, nextOffset, last, span, extent,
+            { i, p -> peekBody(i, p) }, { i, p -> peekBody(i, p, measureLatin = true) })
+
+        // 親字と読みを同じ列・ページに置き終わってから列を進める。
+        // 一列に収まらない親字は、列ごとに読みも同じ比率で分割する。
+        fun placeRuby(base: String, reading: String, scale: Float = 1f) {
+            val n = base.codePointCount(0, base.length)
+            if (n == 0) return
+            val m = reading.codePointCount(0, reading.length)
+            val step = advance * scale
+            // 極端に長い読みには親字の前後に余白を足し、縮小しすぎない。
+            val pitch = rubyPitch(n, m, scale)
+            val descent = fm.descent * scale
+            val fullHeight = bottomEdge - firstRowBaseline - descent + step
+            fun available() = bottomEdge - rowY - descent + step
+            if (!isFirstGlyphOfColumn && n * pitch > available() && n * pitch <= fullHeight) {
+                startNewColumn(automatic = true)
+            }
+            var basePos = 0
+            var readingPos = 0
+            var placed = 0
+            var read = 0
+            while (placed < n) {
+                if (!isFirstGlyphOfColumn && available() < pitch) startNewColumn(automatic = true)
+                val count = minOf(n - placed, (available() / pitch).toInt().coerceAtLeast(1))
+                val span = minOf(count * pitch, available().coerceAtLeast(step))
+                val centerX = currentColumnCenterX()
+                val startY = rowY + (span - count * step) / 2f
+                var clusterBottom = startY + (count - 1) * step + descent
+                val clusterFirst = base.codePointAt(basePos)
+                resolvePendingAnchors()
+                repeat(count) { i ->
+                    val cp = base.codePointAt(basePos)
+                    basePos += Character.charCount(cp)
+                    val ch = if (Character.isBmpCodePoint(cp)) normalizeForVertical(cp.toChar()) else null
+                    currentGlyphs.add(PositionedGlyph(
+                        text = ch?.toString() ?: String(Character.toChars(cp)),
+                        x = centerX, y = startY + i * step,
+                        rotated = ch != null && needsRotation(ch, ""),
+                        isRuby = false, sizeScale = scale, bold = scale > 1f,
+                    ))
+                }
+                placed += count
+                val readEnd = ((placed.toLong() * m + n / 2) / n).toInt()
+                val readCount = readEnd - read
+                if (readCount > 0) {
+                    val rubyStep = minOf(span / readCount, rubySize * 1.2f)
+                    val rubyScale = minOf(1f, rubyStep / rubySize)
+                    val center = rowY + (span - step) / 2f + (fm.ascent + fm.descent) * scale / 2f
+                    val rubyStart = center - (readCount - 1) * rubyStep / 2f -
+                        (rubyFm.ascent + rubyFm.descent) * rubyScale / 2f
+                    val rubyX = centerX + fontSize * scale / 2f + rubyGap + rubySize * rubyScale / 2f
+                    clusterBottom = maxOf(clusterBottom, rubyStart + (readCount - 1) * rubyStep + rubyFm.descent * rubyScale)
+                    repeat(readCount) { i ->
+                        val cp = reading.codePointAt(readingPos)
+                        readingPos += Character.charCount(cp)
+                        currentGlyphs.add(PositionedGlyph(
+                            text = String(Character.toChars(cp)),
+                            x = rubyX, y = rubyStart + i * rubyStep,
+                            rotated = false, isRuby = true, sizeScale = rubyScale,
+                        ))
+                    }
+                    read = readEnd
+                }
+                rememberCluster(clusterFirst, base.codePointBefore(basePos), clusterBottom, glyphs = count + readCount)
+                rowY += span
+                isFirstGlyphOfColumn = false
+                if (placed < n) startNewColumn(automatic = true)
+            }
+        }
+
+        fun placeSideways(
+            text: String, scale: Float, bold: Boolean,
+            reserveAfter: ((Int, Float, Float) -> Unit)?,
+        ) {
+            val runPaint = horizontalPaint(scale, bold)
+            val words = BreakIterator.getLineInstance(Locale.ENGLISH).apply { setText(text) }
+            var start = 0
+
+            fun trimmedEnd(boundary: Int): Int {
+                var end = boundary
+                while (end > start && text[end - 1] == ' ') end--
+                return end
+            }
+
+            while (start < text.length) {
+                while (start < text.length && text[start] == ' ') start++
+                if (start == text.length) break
+                val top = rowY - ascent
+                val room = bottomEdge - top
+                var bestEnd = start
+                var bestNext = start
+                var bestWidth = 0f
+                var boundary = words.following(start)
+                while (boundary != BreakIterator.DONE) {
+                    val end = trimmedEnd(boundary)
+                    val width = runPaint.measureText(text, start, end)
+                    if (width > room) break
+                    if (end > start) {
+                        bestEnd = end
+                        bestNext = boundary
+                        bestWidth = width
+                    }
+                    boundary = words.next()
+                }
+
+                if (bestEnd == start) {
+                    if (!isFirstGlyphOfColumn) {
+                        startNewColumn(automatic = true)
+                        continue
+                    }
+                    // 長すぎる単語/URL だけ、空の列で書記素境界までに分ける。
+                    val graphemes = BreakIterator.getCharacterInstance(Locale.ENGLISH).apply { setText(text) }
+                    val stop = if (boundary == BreakIterator.DONE) text.length else boundary
+                    var next = graphemes.following(start)
+                    while (next != BreakIterator.DONE && next <= stop) {
+                        val width = runPaint.measureText(text, start, next)
+                        if (bestEnd > start && width > room) break
+                        bestEnd = next
+                        bestNext = next
+                        bestWidth = width
+                        if (width > room) break // 空の列が書記素1個未満でも進行は止めない。
+                        next = graphemes.next()
+                    }
+                }
+
+                if (bestNext == text.length) {
+                    reserveAfter?.invoke(text.codePointBefore(bestEnd), bestWidth, bestWidth - ascent)
+                }
+                resolvePendingAnchors()
+                currentGlyphs.add(PositionedGlyph(
+                    text = text.substring(start, bestEnd),
+                    x = currentColumnCenterX(),
+                    y = rowY - ascent,
+                    rotated = true,
+                    isRuby = false,
+                    sizeScale = scale,
+                    bold = bold,
+                    sidewaysAdvance = bestWidth,
+                ))
+                rememberCluster(text.codePointAt(start), text.codePointBefore(bestEnd), rowY - ascent + bestWidth)
+                rowY += bestWidth
+                isFirstGlyphOfColumn = false
+                start = bestNext
+                if (start < text.length) startNewColumn(automatic = true)
+            }
+        }
+
+        fun placeText(
+            text: String,
+            cssClass: String,
+            scale: Float = 1f,
+            bold: Boolean = false,
+            indent: Boolean = false,
+            prepare: ((Int, Int, Float, Float) -> Unit)? = null,
+        ) {
+            val orientation = textOrientation(cssClass)
+            var firstChar = indent
+            var offset = 0
+            var checkedThrough = 0
+            while (offset < text.length) {
+                val cp = text.codePointAt(offset)
+                if (cp == 0x09 || cp == 0x0A || cp == 0x0D) {
+                    offset++
+                    continue
+                }
+                if (firstChar) {
+                    indentIfParagraphStart(true)
+                    firstChar = false
+                }
+                if (offset >= checkedThrough && orientation != TextOrientation.UPRIGHT && isSidewaysCandidate(cp)) {
+                    val end = sidewaysEnd(text, offset, orientation)
+                    checkedThrough = if (end > offset) end else candidateEnd(text, offset)
+                    if (end > offset) {
+                        placeSideways(text.substring(offset, end), scale, bold,
+                            if (prepare == null) null else { last, span, extent -> prepare(end, last, span, extent) })
+                        offset = end
+                        continue
+                    }
+                }
+                if (!isFirstGlyphOfColumn && rowY + fm.descent * scale > bottomEdge) {
+                    startNewColumn(automatic = true)
+                }
+                val glyphAdvance = kanaAdvance(cp, scale)
+                prepare?.invoke(offset + Character.charCount(cp), cp, glyphAdvance, fm.descent * scale)
+                val c = if (Character.isBmpCodePoint(cp)) normalizeForVertical(cp.toChar()) else null
+                val glyphText = c?.toString() ?: String(Character.toChars(cp))
+                val glyphY = if (scale == 1f && isOpticalSmallKana(cp)) {
+                    rowY + smallKanaYShift(cp, glyphText)
+                } else {
+                    rowY
+                }
+                resolvePendingAnchors()
+                currentGlyphs.add(PositionedGlyph(
+                    text = glyphText,
+                    x = currentColumnCenterX(),
+                    y = glyphY,
+                    rotated = c != null && needsRotation(c, cssClass),
+                    isRuby = false,
+                    sizeScale = scale,
+                    bold = bold,
+                ))
+                // The optical offset is clamped inside the existing descent.
+                rememberCluster(cp, cp, rowY + fm.descent * scale)
+                if (scale == 1f) {
+                    advanceOneChar(glyphAdvance)
+                } else {
+                    rowY += glyphAdvance
+                    isFirstGlyphOfColumn = false
+                }
+                offset += Character.charCount(cp)
+            }
+        }
+
         for ((nodeIndex, node) in content.withIndex()) {
             when (node) {
                 is ContentNode.TextRun -> {
-                    val chars = node.text
-                    val textCssClass = node.cssClass
-                    var firstChar = pendingParaIndent
-                    pendingParaIndent = false
-                    for (chIdx in chars.indices) {
-                        val rawCh = chars[chIdx]
-                        // 改行・タブは可視文字ではない。意図的な改行は <br> → LineBreak で
-                        // 別経路に入るので、TextRun 内に紛れこんだ \n は無視する方が安全。
-                        // (EPUB の XHTML 整形由来の改行が TextRun に残ってカラムが折れる
-                        //  事故を防ぐ)
-                        if (rawCh == '\n' || rawCh == '\r' || rawCh == '\t') {
-                            continue
-                        }
-                        // 縦書きでは半角 ASCII 数字を全角数字に正規化する。
-                        // 半角のままだと em-box 内でグリフが細く浮いて見え、さらに
-                        // needsRotation で横倒しになってしまうため、全角へ寄せて縦に
-                        // 素直に並べる方が読みやすい。
-                        val ch = normalizeForVertical(rawCh)
-                        if (firstChar) {
-                            indentIfParagraphStart(true)
-                            firstChar = false
-                        }
-                        if (rowY + fm.descent > bottomEdge) {
-                            startNewColumn()
-                        }
-                        val rotated = needsRotation(ch, textCssClass)
-                        val cx = currentColumnCenterX()
-                        resolvePendingAnchors()
-                        currentGlyphs.add(
-                            PositionedGlyph(
-                                text = ch.toString(),
-                                x = cx,
-                                y = rowY,
-                                rotated = rotated,
-                                isRuby = false,
-                            )
-                        )
-                        advanceOneChar()
+                    placeText(node.text, node.cssClass, indent = pendingParaIndent) { offset, cp, span, extent ->
+                        prepareBodyInline(nodeIndex, offset, cp, span, extent)
                     }
+                    pendingParaIndent = false
                 }
                 is ContentNode.Ruby -> {
-                    // 基字を1文字ずつ配置しつつ、ルビ文字は基字の右側に小さく
-                    val base = node.base
-                    val ruby = node.ruby
-                    if (base.isEmpty()) continue
-                    if (pendingParaIndent) {
-                        indentIfParagraphStart(true)
-                        pendingParaIndent = false
+                    indentIfParagraphStart(pendingParaIndent)
+                    pendingParaIndent = false
+                    peekRuby(node.base, node.ruby, nodeIndex, 1f)?.let { unit ->
+                        prepareBodyInline(unit.nextIndex, 0, unit.last, unit.span, unit.extent)
                     }
-                    val baseStartY = rowY
-                    // ルビノードには現在 cssClass を伝播していない（Ruby には
-                    // cssClass フィールドが無い）。本リーダーでは rt/rp を捨てて
-                    // base のみを表示する方針のため、base 側の回転判定は TextRun
-                    // と同等に扱う。base 文字は親 class を継承していることが多い
-                    // ため、直前の TextRun と同様に DEFAULT 扱いでフォールバック
-                    // する（side: sideways class 内のルビは稀）。
-                    val baseCssClass = ""
-                    // 基字を置く (必要なら途中でカラム折返し)
-                    for (raw in base) {
-                        val ch = normalizeForVertical(raw)
-                        if (rowY + fm.descent > bottomEdge) {
-                            startNewColumn()
-                        }
-                        val cx = currentColumnCenterX()
-                        resolvePendingAnchors()
-                        currentGlyphs.add(
-                            PositionedGlyph(
-                                text = ch.toString(),
-                                x = cx,
-                                y = rowY,
-                                rotated = needsRotation(ch, baseCssClass),
-                                isRuby = false,
-                            )
-                        )
-                        advanceOneChar()
-                    }
-                    // ルビ文字をカラム右側に均等配置
-                    if (ruby.isNotEmpty()) {
-                        // baseStartY は「基字1文字目のベースライン」。
-                        // 基字の縦占有範囲は [baseStartY - ascent, baseStartY - ascent + advance*base.length]
-                        // ルビを基字範囲内で均等割付する。
-                        val baseSpanTop = baseStartY - ascent
-                        val baseSpanBottom = baseSpanTop + advance * base.length
-                        val rubyFm = rubyPaint.fontMetrics
-                        val rubyAscent = -rubyFm.ascent
-                        val rubyStep = (baseSpanBottom - baseSpanTop) / ruby.length
-                        // ルビX位置: カラム中央から右に (fontSize/2 + rubyGap + rubySize/2)
-                        // ただし配置のカラム中央Xは、基字1文字目があったカラム基準で。
-                        // 簡便化: 現在の colIndex を使う (カラム折返しが起きている場合はズレるが許容)
-                        val rubyBaseColX = currentColumnCenterX()
-                        val rubyX = rubyBaseColX + fontSize / 2f + rubyGap + rubySize / 2f
-                        for ((i, rc) in ruby.withIndex()) {
-                            val topOfRubyChar = baseSpanTop + rubyStep * i
-                            val rubyBaseline = topOfRubyChar + rubyAscent + (rubyStep - (rubyFm.descent + rubyAscent)) / 2f
-                            currentGlyphs.add(
-                                PositionedGlyph(
-                                    text = rc.toString(),
-                                    x = rubyX,
-                                    y = rubyBaseline,
-                                    rotated = false,
-                                    isRuby = true,
-                                )
-                            )
-                        }
-                    }
+                    placeRuby(node.base, node.ruby)
                 }
                 is ContentNode.Image -> {
                     // ImageRoleClassifier が class / ラッパー / 行内文脈 / 寸法 / 前後ノードを
                     // 総合して GAIJI / FULLPAGE / HALFPAGE / SKIP を決める。
                     val dims = imageSizeResolver(node.src)
-                    val role = ImageRoleClassifier.classify(
-                        ImageRoleClassifier.Input(
-                            cssClass = node.cssClass,
-                            wrapperClass = node.wrapperClass,
-                            inlineInText = node.inlineInText,
-                            dims = dims,
-                            prevNode = content.getOrNull(nodeIndex - 1),
-                            nextNode = content.getOrNull(nodeIndex + 1),
-                        )
-                    )
+                    val role = classifyImage(nodeIndex, node, dims)
                     if (role == ImageRoleClassifier.Role.SKIP) {
                         // トラッキング用 1×1 ピクセル等は描画しない。
                     } else {
@@ -305,9 +633,10 @@ class VerticalLayoutEngine(
                             indentIfParagraphStart(true)
                             pendingParaIndent = false
                         }
-                        if (rowY + fm.descent > bottomEdge) {
-                            startNewColumn()
+                        if (!isFirstGlyphOfColumn && rowY + fm.descent > bottomEdge) {
+                            startNewColumn(automatic = true)
                         }
+                        prepareBodyInline(nodeIndex + 1, 0, OBJECT_REPLACEMENT)
                         // class で gaiji 確定だが寸法が取れない場合は正方形扱い。
                         val iw = dims?.first ?: 1
                         val ih = dims?.second ?: 1
@@ -340,8 +669,13 @@ class VerticalLayoutEngine(
                                 )
                             )
                         )
+                        rememberCluster(
+                            OBJECT_REPLACEMENT, OBJECT_REPLACEMENT, maxOf(drawTop + targetH, rowY + fm.descent),
+                            glyphs = 0, images = 1,
+                        )
                         advanceOneChar()
                     } else {
+                        clusters.clear()
                         // 挿絵 / 表紙: 1 枚で 1 ページを占有する。
                         //   FULLPAGE → 本文領域いっぱいに収まる最大サイズで中央配置
                         //   HALFPAGE → 本文領域の縦横とも半分以内で中央配置
@@ -411,6 +745,7 @@ class VerticalLayoutEngine(
                     if (node.id.isNotEmpty()) pendingAnchorIds.add(node.id)
                 }
                 is ContentNode.PageBreak -> {
+                    clusters.clear()
                     // 強制改ページ。既に何か出力されているときのみ現ページを確定し、
                     // まだ1文字も出していない状態では無視する (先頭で空ページ防止)。
                     if (currentGlyphs.isNotEmpty() || currentImages.isNotEmpty()) {
@@ -440,6 +775,7 @@ class VerticalLayoutEngine(
                     if (!isFirstGlyphOfColumn) {
                         startNewColumn()
                     }
+                    bodyColumn = false
                     val scale = headingScale(node.level)
                     val headingAdvance = advance * scale
                     // 拡大字のem-box下端でオーバーフロー判定するための係数
@@ -447,37 +783,40 @@ class VerticalLayoutEngine(
                     val scaledAscent = ascent * scale
                     val scaledFont = fontSize * scale
 
-                    fun placeHeadingChar(ch: Char) {
-                        if (rowY + scaledDescent > bottomEdge) {
-                            startNewColumn()
+                    fun peekHeading(index: Int, offset: Int, measureLatin: Boolean = false): InlineUnit? {
+                        var i = index
+                        var p = offset
+                        while (i < node.parts.size) {
+                            when (val part = node.parts[i]) {
+                                is ContentNode.HeadingPart.Text -> {
+                                    val unit = if (part.reading.isNotBlank()) {
+                                        peekRuby(part.text, part.reading, i, scale)
+                                    } else {
+                                        peekText(part.text, i, p, scale, measureLatin = measureLatin)
+                                    }
+                                    if (unit != null) return unit
+                                }
+                                is ContentNode.HeadingPart.Image -> return InlineUnit(
+                                    OBJECT_REPLACEMENT, OBJECT_REPLACEMENT, headingAdvance, scaledDescent, i + 1
+                                )
+                            }
+                            i++
+                            p = 0
                         }
-                        // HeadingPart には cssClass を載せていないため、見出し内の
-                        // 文字は DEFAULT 扱いでフォールバックする。見出し内で
-                        // sideways class が使われることは稀。
-                        val rotated = needsRotation(ch, "")
-                        val cx = currentColumnCenterX()
-                        resolvePendingAnchors()
-                        currentGlyphs.add(
-                            PositionedGlyph(
-                                text = ch.toString(),
-                                x = cx,
-                                y = rowY,
-                                rotated = rotated,
-                                isRuby = false,
-                                sizeScale = scale,
-                                bold = true,
-                            )
-                        )
-                        rowY += headingAdvance
-                        isFirstGlyphOfColumn = false
+                        return null
                     }
 
-                    fun placeHeadingImage(src: String) {
+                    fun prepareHeading(partIndex: Int, nextOffset: Int, cp: Int, span: Float, extent: Float) =
+                        reserveInline(partIndex, nextOffset, cp, span, extent,
+                            { i, p -> peekHeading(i, p) }, { i, p -> peekHeading(i, p, measureLatin = true) })
+
+                    fun placeHeadingImage(src: String, partIndex: Int) {
                         // 見出し中の外字 (gaiji) を 1 文字分の em-box にインライン配置する。
                         // 寸法不明なら正方形扱いで em-box にフィット。
                         if (rowY + scaledDescent > bottomEdge) {
                             startNewColumn()
                         }
+                        prepareHeading(partIndex + 1, 0, OBJECT_REPLACEMENT, headingAdvance, scaledDescent)
                         val dims = imageSizeResolver(src)
                         val aspect = if (dims != null && dims.first > 0 && dims.second > 0) {
                             dims.first.toFloat() / dims.second.toFloat()
@@ -513,16 +852,22 @@ class VerticalLayoutEngine(
                         isFirstGlyphOfColumn = false
                     }
 
-                    for (part in node.parts) {
+                    for ((partIndex, part) in node.parts.withIndex()) {
                         when (part) {
                             is ContentNode.HeadingPart.Text -> {
-                                val chars = part.text.filter { it != '\n' && it != '\r' && it != '\t' }
-                                for (rawCh in chars) {
-                                    placeHeadingChar(normalizeForVertical(rawCh))
+                                if (part.reading.isNotBlank()) {
+                                    peekRuby(part.text, part.reading, partIndex, scale)?.let { unit ->
+                                        prepareHeading(unit.nextIndex, 0, unit.last, unit.span, unit.extent)
+                                    }
+                                    placeRuby(part.text, part.reading, scale)
+                                    continue
+                                }
+                                placeText(part.text, "", scale = scale, bold = true) { offset, cp, span, extent ->
+                                    prepareHeading(partIndex, offset, cp, span, extent)
                                 }
                             }
                             is ContentNode.HeadingPart.Image -> {
-                                placeHeadingImage(part.src)
+                                placeHeadingImage(part.src, partIndex)
                             }
                         }
                     }
@@ -530,6 +875,7 @@ class VerticalLayoutEngine(
                     if (!isFirstGlyphOfColumn) {
                         startNewColumn()
                     }
+                    bodyColumn = true
                     pendingParaIndent = false
                 }
             }
@@ -560,9 +906,9 @@ class VerticalLayoutEngine(
             val lastIdx = pages.size - 1
             val fixed = HashMap<String, Int>(anchors.size)
             for ((k, v) in anchors) fixed[k] = v.coerceAtMost(lastIdx).coerceAtLeast(0)
-            return LayoutResult(pages, fixed)
+            return LayoutResult(pages, fixed, grid.spine)
         }
-        return LayoutResult(pages, emptyMap())
+        return LayoutResult(pages, emptyMap(), grid.spine)
     }
 
     /**
@@ -626,19 +972,57 @@ class VerticalLayoutEngine(
      *     CSS に従い Canvas 回転しない → CSS 向き + Canvas の二重を回避
      * を同じ書籍内・同じ文字コードで切り替えられる。
      */
-    private fun needsRotation(ch: Char, cssClass: String): Boolean {
-        // CSS class による上書きがあればそちらを優先する。
-        if (cssClass.isNotEmpty() && textOrientationClasses.isNotEmpty()) {
-            // class="sideways-run" のような単独 class も、class="foo bar" の
-            // 複数 class も同列に扱うため whitespace で分割して照合する。
-            val tokens = cssClass.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            for (token in tokens) {
-                when (textOrientationClasses[token]) {
-                    TextOrientation.SIDEWAYS, TextOrientation.UPRIGHT -> return false
-                    else -> Unit
-                }
-            }
+    private fun textOrientation(cssClass: String): TextOrientation {
+        if (cssClass.isEmpty() || textOrientationClasses.isEmpty()) return TextOrientation.DEFAULT
+        for (token in cssClass.split(WHITESPACE)) {
+            val orientation = textOrientationClasses[token]
+            if (orientation != null && orientation != TextOrientation.DEFAULT) return orientation
         }
+        return TextOrientation.DEFAULT
+    }
+
+    private fun isSidewaysLatin(c: Int): Boolean =
+        c in 0x41..0x5A || c in 0x61..0x7A ||
+            (c > 0x7F && c !in 0xFF00..0xFFEF && Character.isLetter(c) &&
+                Character.UnicodeScript.of(c) == Character.UnicodeScript.LATIN)
+
+    // 記号・空白・数字には、ラテン文字と同じランに属する場合のみ横組みを適用する。
+    // 全角英数字、和文句読点、和文括弧は明示的な正立表記として従来どおり扱う。
+    private fun isSidewaysCandidate(c: Int): Boolean =
+        c in 0x20..0x7E || c in 0x0300..0x036F || isSidewaysLatin(c) || when (c) {
+            0x00A0, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015,
+            0x2018, 0x2019, 0x201C, 0x201D, 0x2026, 0x202F, 0x2212 -> true
+            else -> false
+        }
+
+    private fun isOpticalSmallKana(cp: Int): Boolean =
+        cp in 0x31F0..0x31FF || cp <= 0xFFFF && cp.toChar() in OPTICAL_SMALL_KANA
+
+    private fun candidateEnd(text: String, start: Int): Int {
+        var end = start
+        while (end < text.length) {
+            val c = text.codePointAt(end)
+            if (!isSidewaysCandidate(c)) break
+            end += Character.charCount(c)
+        }
+        return end
+    }
+
+    private fun sidewaysEnd(text: String, start: Int, orientation: TextOrientation): Int {
+        if (orientation == TextOrientation.UPRIGHT) return start
+        val end = candidateEnd(text, start)
+        var i = start
+        while (i < end) {
+            val cp = text.codePointAt(i)
+            if (isSidewaysLatin(cp) || cp in 0x30..0x39 && orientation == TextOrientation.SIDEWAYS) return end
+            i += Character.charCount(cp)
+        }
+        return start
+    }
+
+    private fun needsRotation(ch: Char, cssClass: String): Boolean {
+        // 単字として配置する既存の和文約物処理は変更しない。
+        if (textOrientation(cssClass) != TextOrientation.DEFAULT) return false
         val code = ch.code
         // ASCII (スペースは回転不要)
         if (code in 0x21..0x7E) return true
@@ -671,4 +1055,10 @@ class VerticalLayoutEngine(
         }
         return false
     }
+
+    private companion object {
+        const val OPTICAL_SMALL_KANA = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ"
+        val WHITESPACE = Regex("\\s+")
+    }
+
 }

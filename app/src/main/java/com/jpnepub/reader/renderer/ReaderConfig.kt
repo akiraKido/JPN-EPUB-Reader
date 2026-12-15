@@ -1,7 +1,8 @@
 package com.jpnepub.reader.renderer
 
 import android.content.Context
-import android.content.SharedPreferences
+
+enum class TurnAnimation { NONE, SLIDE, PAPER }
 
 data class ReaderConfig(
     val verticalWriting: Boolean = true,
@@ -12,6 +13,8 @@ data class ReaderConfig(
     val backgroundColor: String = "#F5F0E8",
     val darkMode: Boolean = false,
     val rtlPageTurn: Boolean = true,
+    val animateTurns: Boolean = true,
+    val pageTurnStyle: TurnAnimation = TurnAnimation.SLIDE,
     val bold: Boolean = false
 ) {
     fun withDarkMode(): ReaderConfig {
@@ -29,6 +32,8 @@ data class ReaderConfig(
         private const val KEY_LINE_HEIGHT = "line_height"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_RTL_PAGE = "rtl_page_turn"
+        private const val KEY_ANIMATE_TURNS = "animate_turns"
+        private const val KEY_TURN_STYLE = "turn_style"
         private const val KEY_BOLD = "bold"
 
         fun load(context: Context): ReaderConfig {
@@ -39,6 +44,9 @@ data class ReaderConfig(
                 lineHeight = prefs.getFloat(KEY_LINE_HEIGHT, 1.8f),
                 darkMode = prefs.getBoolean(KEY_DARK_MODE, false),
                 rtlPageTurn = prefs.getBoolean(KEY_RTL_PAGE, true),
+                animateTurns = prefs.getBoolean(KEY_ANIMATE_TURNS, true),
+                pageTurnStyle = if (prefs.getString(KEY_TURN_STYLE, null) == TurnAnimation.PAPER.name)
+                    TurnAnimation.PAPER else TurnAnimation.SLIDE,
                 bold = prefs.getBoolean(KEY_BOLD, false)
             ).withDarkMode()
         }
@@ -51,6 +59,8 @@ data class ReaderConfig(
                 .putFloat(KEY_LINE_HEIGHT, config.lineHeight)
                 .putBoolean(KEY_DARK_MODE, config.darkMode)
                 .putBoolean(KEY_RTL_PAGE, config.rtlPageTurn)
+                .putBoolean(KEY_ANIMATE_TURNS, config.animateTurns)
+                .putString(KEY_TURN_STYLE, config.pageTurnStyle.name)
                 .putBoolean(KEY_BOLD, config.bold)
                 .apply()
         }

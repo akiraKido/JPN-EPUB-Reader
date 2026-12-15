@@ -129,6 +129,16 @@ class MangaView @JvmOverloads constructor(
         if (pages.isEmpty()) return
 
         val bmp = getOrDecodeBitmap(currentPage) ?: return
+        drawBitmap(canvas, bmp)
+    }
+
+    internal fun drawAdjacentPreview(canvas: Canvas, next: Boolean) {
+        val index = currentPage + if (next) 1 else -1
+        val bitmap = bitmapCache.get(index) ?: return
+        drawBitmap(canvas, bitmap)
+    }
+
+    private fun drawBitmap(canvas: Canvas, bmp: Bitmap) {
         if (bmp.isRecycled) return
 
         val vw = width.toFloat()

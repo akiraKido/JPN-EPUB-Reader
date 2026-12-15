@@ -5,17 +5,16 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
-import android.os.SystemClock
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.style.ReplacementSpan
 import android.util.Log
 import android.util.TypedValue
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -35,12 +34,18 @@ import com.jpnepub.reader.epub.EpubParser
 import com.jpnepub.reader.epub.TitlePart
 import com.jpnepub.reader.renderer.EpubRenderer
 import com.jpnepub.reader.renderer.ReaderConfig
+import com.jpnepub.reader.renderer.TurnAnimation
 import com.jpnepub.reader.vrender.ContentExtractor
+import com.jpnepub.reader.vrender.VerticalReadingPosition
 import com.jpnepub.reader.manga.MangaView
+import com.jpnepub.reader.vrender.VerticalEpubView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 class ReaderActivity : AppCompatActivity() {
 
@@ -51,9 +56,20 @@ class ReaderActivity : AppCompatActivity() {
     private var config = ReaderConfig()
     private var barsVisible = false
 
-    private var downX = 0f
-    private var downY = 0f
-    private var downTime = 0L
+    private var pageIndex = 0
+    private var pageCount = 0
+    private var webStartFromEnd = false
+    private var webResume: SavedReadingPosition? = null
+    private var nativeLoadedChapter: Int? = null
+    private var chapterLoadGeneration = 0
+    private var positionPreviewActive = false
+    private var lastSavedPosition: SavedReadingPosition? = null
+    private val readingPositions by lazy {
+        ReadingPositionStore(getSharedPreferences("reading_positions", MODE_PRIVATE))
+    }
+    private var indexJob: Job? = null
+    private var requestedKey: VerticalEpubView.PaginationKey? = null
+    private val bookPageIndexes = LinkedHashMap<VerticalEpubView.PaginationKey, IntArray>(4, 0.75f, true)
 
     /** 縦書きEPUBは Canvas ベースのネイティブ描画を使う */
     private var useNativeVertical = false
@@ -65,12 +81,13 @@ class ReaderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityReaderBinding.inflate(layoutInflater)
-        setContentView(binding.root)
+        setSafeContentView(binding.root)
 
         config = ReaderConfig.load(this)
         setupWebView()
         setupNativeView()
         setupControls()
+        updateHudColors()
 
         intent.data?.let { uri ->
             binding.progressBar.visibility = View.VISIBLE
@@ -85,12 +102,21 @@ class ReaderActivity : AppCompatActivity() {
                     isMangaMode = parsed.isManga
                     useNativeVertical = !isMangaMode && parsed.isVertical && config.verticalWriting
                     showActiveRenderer()
+                    val saved = readingPositions.read(uri)
+                    lastSavedPosition = saved
                     if (isMangaMode) {
                         setupMangaView()
-                        loadMangaPages(parsed)
+                        loadMangaPages(parsed, saved?.page?.takeIf { saved.mode == "manga" } ?: 0)
                     } else {
-                        loadChapter(0)
+                        val chapter = saved?.let {
+                            parsed.spine.indexOfFirst { spine -> spine.href == it.href }
+                                .takeIf { index -> index >= 0 }
+                                ?: it.chapter.coerceIn(0, parsed.spine.lastIndex.coerceAtLeast(0))
+                        } ?: 0
+                        loadChapter(chapter, resume = saved)
                     }
+                } catch (e: CancellationException) {
+                    throw e // A fold/resize can recreate the Activity during EPUB loading.
                 } catch (e: Exception) {
                     Toast.makeText(
                         this@ReaderActivity,
@@ -106,6 +132,19 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun showActiveRenderer() {
+        // Paint the newly exposed inset area in the same color as the page.
+        binding.root.setBackgroundResource(when {
+            isMangaMode -> android.R.color.black
+            config.darkMode -> R.color.reader_bg_dark
+            else -> R.color.reader_bg
+        })
+        setLightBarBackground(!isMangaMode && !config.darkMode)
+        updateHudColors()
+        if (!useNativeVertical) {
+            indexJob?.cancel()
+            requestedKey = null
+        }
+
         if (isMangaMode) {
             binding.webView.visibility = View.GONE
             binding.verticalView.visibility = View.GONE
@@ -121,56 +160,31 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.action) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = ev.x
-                downY = ev.y
-                downTime = SystemClock.elapsedRealtime()
-            }
-            MotionEvent.ACTION_UP -> {
-                val dx = abs(ev.x - downX)
-                val dy = abs(ev.y - downY)
-                val dt = SystemClock.elapsedRealtime() - downTime
-                if (dx < 30 && dy < 30 && dt < 300) {
-                    if (barsVisible) {
-                        val handled = super.dispatchTouchEvent(ev)
-                        val w = binding.root.width
-                        if (ev.x > w / 4f && ev.x < w * 3f / 4f) toggleBars()
-                        return handled
-                    }
-                    val w = binding.root.width
-                    when {
-                        ev.x < w / 3f -> onLeftTap()
-                        ev.x > w * 2f / 3f -> onRightTap()
-                        else -> toggleBars()
-                    }
-                    return true
-                }
-            }
+    private fun canTurnPage(next: Boolean): Boolean {
+        val b = book ?: return false
+        if (pageCount <= 0) return false // waiting for the current chapter
+        val atEdge = if (next) pageIndex >= pageCount - 1 else pageIndex == 0
+        return !atEdge || (!isMangaMode &&
+            (if (next) currentChapter < b.spine.lastIndex else currentChapter > 0))
+    }
+
+    private fun turnPage(next: Boolean, carryPaperDrag: Boolean = false): Boolean {
+        if (!canTurnPage(next)) return false
+        if (!carryPaperDrag) {
+            binding.pager.prepareTurn(
+                if (config.animateTurns) config.pageTurnStyle else TurnAnimation.NONE,
+                right = next == config.rtlPageTurn,
+                darkPage = config.darkMode || isMangaMode,
+            )
         }
-        if (barsVisible) return super.dispatchTouchEvent(ev)
+        when {
+            isMangaMode -> with(binding.mangaView) { if (next) nextPage() else prevPage() }
+            useNativeVertical -> with(binding.verticalView) { if (next) nextPage() else prevPage() }
+            else -> binding.webView.evaluateJavascript(
+                if (next) "JpnEpubPager.next();" else "JpnEpubPager.prev();", null
+            )
+        }
         return true
-    }
-
-    private fun onLeftTap() {
-        if (config.rtlPageTurn) goNext() else goPrev()
-    }
-
-    private fun onRightTap() {
-        if (config.rtlPageTurn) goPrev() else goNext()
-    }
-
-    private fun goNext() {
-        if (isMangaMode) binding.mangaView.nextPage()
-        else if (useNativeVertical) binding.verticalView.nextPage()
-        else binding.webView.evaluateJavascript("JpnEpubPager.next();", null)
-    }
-
-    private fun goPrev() {
-        if (isMangaMode) binding.mangaView.prevPage()
-        else if (useNativeVertical) binding.verticalView.prevPage()
-        else binding.webView.evaluateJavascript("JpnEpubPager.prev();", null)
     }
 
     // ================================================================
@@ -188,7 +202,7 @@ class ReaderActivity : AppCompatActivity() {
             bold = config.bold,
         )
         binding.verticalView.onPageChanged = { page, total ->
-            updateProgress(page, total)
+            if (useNativeVertical && nativeLoadedChapter == currentChapter) updateProgress(page, total)
         }
         binding.verticalView.onChapterBoundary = { direction ->
             if (direction > 0) navigateNext()
@@ -215,11 +229,11 @@ class ReaderActivity : AppCompatActivity() {
      * Unlike text EPUBs which load one spine item at a time,
      * manga treats the entire book as a flat page list.
      */
-    private fun loadMangaPages(b: EpubBook) {
+    private fun loadMangaPages(b: EpubBook, startPage: Int = 0) {
         binding.mangaView.setPages(
             pages = b.mangaPages,
             imageResolver = { path -> b.resources[path] },
-            startPage = 0,
+            startPage = startPage,
         )
         binding.progressBar.visibility = View.GONE
     }
@@ -235,7 +249,8 @@ class ReaderActivity : AppCompatActivity() {
             allowContentAccess = false
             domStorageEnabled = true
             defaultTextEncodingName = "UTF-8"
-            defaultFontSize = config.fontSizePx
+            defaultFontSize = 18
+            textZoom = Math.round(100f * config.fontSizePx / 18)
             standardFontFamily = "serif"
             serifFontFamily = "Noto Serif CJK JP"
             sansSerifFontFamily = "Noto Sans CJK JP"
@@ -266,6 +281,9 @@ class ReaderActivity : AppCompatActivity() {
      * 縦書きは Canvas ネイティブレンダリングを使うので WebView 経路は横書き専用。
      */
     private fun pagerJs(): String {
+        val initialPage = if (webStartFromEnd) "total - 1" else webResume?.let {
+            "Math.min(total - 1, Math.max(0, Math.round((total - 1) * ${it.fraction})))"
+        } ?: "0"
         return """
 (function() {
     function L(m){ try { JpnEpubBridge.log(String(m)); } catch(e){} }
@@ -295,7 +313,7 @@ class ReaderActivity : AppCompatActivity() {
             var total = Math.max(1, Math.round(sw / clientW));
             L('H total='+total+' sw='+sw);
             window.JpnEpubPager = {
-                p: 0, n: total,
+                p: $initialPage, n: total,
                 next: function() {
                     if (this.p < this.n - 1) { this.p++; this.go(); }
                     else { JpnEpubBridge.nextChapter(); }
@@ -310,7 +328,7 @@ class ReaderActivity : AppCompatActivity() {
                     JpnEpubBridge.onPage(this.p, this.n);
                 }
             };
-            JpnEpubBridge.onPage(0, total);
+            window.JpnEpubPager.go();
         }, 300);
     }
     if (document.readyState === 'complete' || document.readyState === 'interactive') {
@@ -324,27 +342,65 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun setupControls() {
         binding.btnBack.setOnClickListener { finish() }
-        binding.btnPrev.setOnClickListener { goPrev() }
-        binding.btnNext.setOnClickListener { goNext() }
+        binding.btnPrev.setOnClickListener { turnPage(next = false) }
+        binding.btnNext.setOnClickListener { turnPage(next = true) }
+        binding.pager.onSwipe = { right -> turnPage(next = right == config.rtlPageTurn) }
+        binding.pager.paperDragEnabled = { config.animateTurns && config.pageTurnStyle == TurnAnimation.PAPER }
+        binding.pager.paperPreviewFor = { right ->
+            val next = right == config.rtlPageTurn
+            if (!canTurnPage(next)) {
+                null
+            } else {
+                PageTurnLayout.PaperPreview(
+                    background = if (isMangaMode) Color.BLACK else Color.parseColor(config.backgroundColor),
+                    darkPage = config.darkMode || isMangaMode,
+                    drawAdjacent = when {
+                        isMangaMode -> { canvas -> binding.mangaView.drawAdjacentPreview(canvas, next) }
+                        useNativeVertical -> { canvas -> binding.verticalView.drawAdjacentPreview(canvas, next) }
+                        else -> null
+                    },
+                )
+            }
+        }
+        binding.pager.onPaperCommit = { right ->
+            turnPage(next = right == config.rtlPageTurn, carryPaperDrag = true)
+        }
+        binding.pager.onPageTap = { x ->
+            when {
+                barsVisible -> toggleBars()
+                x < 1f / 3f -> turnPage(next = config.rtlPageTurn)
+                x > 2f / 3f -> turnPage(next = !config.rtlPageTurn)
+                else -> toggleBars()
+            }
+        }
         binding.btnToc.setOnClickListener { showTocDialog() }
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
     }
 
-    private fun loadChapter(index: Int, anchorId: String? = null) {
+    private fun loadChapter(
+        index: Int, anchorId: String? = null, resume: SavedReadingPosition? = null,
+    ) {
         val b = book ?: return
         if (index < 0 || index >= b.spine.size) return
 
+        pageCount = 0
+        nativeLoadedChapter = null
+        chapterLoadGeneration++
         currentChapter = index
+        refreshBookProgress()
         binding.progressBar.visibility = View.VISIBLE
 
         if (useNativeVertical) {
-            loadChapterNative(index, b, anchorId)
+            loadChapterNative(index, b, anchorId, resume)
         } else {
-            loadChapterWebView(index)
+            loadChapterWebView(index, resume)
         }
     }
 
-    private fun loadChapterNative(index: Int, b: EpubBook, anchorId: String?) {
+    private fun loadChapterNative(
+        index: Int, b: EpubBook, anchorId: String?, resume: SavedReadingPosition?,
+    ) {
+        val generation = chapterLoadGeneration
         val spineItem = b.spine[index]
         val chapterDir = spineItem.href.substringBeforeLast('/', "")
         val startFromEnd = pendingStartFromEnd
@@ -355,23 +411,36 @@ class ReaderActivity : AppCompatActivity() {
                 val data = b.resources[spineItem.href] ?: return@withContext emptyList()
                 ContentExtractor.extractFromBytes(data, chapterDir, spineItem.href)
             }
+            if (generation != chapterLoadGeneration || !useNativeVertical) return@launch
+            nativeLoadedChapter = index
+            val verticalPosition = resume?.offset?.takeIf { resume.mode == "vertical" && it >= 0 }
+                ?.let { VerticalReadingPosition(it, resume.page) }
             binding.verticalView.setChapter(
                 content = nodes,
                 imageResolver = { path -> b.resources[path] },
                 startFromEnd = startFromEnd,
                 targetAnchorId = anchorId,
                 textOrientationClasses = b.textOrientationClasses,
+                readingPosition = verticalPosition,
             )
+            if (resume != null && verticalPosition == null && resume.fraction > 0f) {
+                binding.verticalView.jumpToPage(Math.round(resume.fraction * (binding.verticalView.pageCount() - 1)))
+            }
             binding.progressBar.visibility = View.GONE
         }
     }
 
-    private fun loadChapterWebView(index: Int) {
+    private fun loadChapterWebView(index: Int, resume: SavedReadingPosition?) {
         val r = renderer ?: return
+        val generation = chapterLoadGeneration
+        webResume = resume
+        webStartFromEnd = pendingStartFromEnd
+        pendingStartFromEnd = false
         lifecycleScope.launch {
             val html = withContext(Dispatchers.Default) {
                 r.renderChapter(index)
             }
+            if (generation != chapterLoadGeneration || useNativeVertical) return@launch
             binding.webView.loadDataWithBaseURL(
                 null, html, "text/html", "UTF-8", null
             )
@@ -389,7 +458,99 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun updateProgress(page: Int, totalPages: Int) {
         val b = book ?: return
+        pageIndex = page
+        pageCount = totalPages
+        binding.pager.pageReady()
+        binding.root.invalidate() // The HUD strips share the current page's crease.
         binding.tvProgress.text = "${page + 1}/$totalPages (${currentChapter + 1}/${b.spine.size}章)"
+        if (useNativeVertical) indexBookPages(b)
+        refreshBookProgress()
+        saveCurrentReadingPosition()
+    }
+
+    private fun currentReadingPosition(): SavedReadingPosition? {
+        val b = book ?: return null
+        if (pageCount <= 0) return null
+        val mode = if (isMangaMode) "manga" else if (useNativeVertical) "vertical" else "web"
+        val offset = if (useNativeVertical) binding.verticalView.captureReadingPosition()?.glyphOffset else null
+        return SavedReadingPosition(
+            href = if (isMangaMode) "" else b.spine.getOrNull(currentChapter)?.href.orEmpty(),
+            chapter = currentChapter,
+            page = pageIndex,
+            pages = pageCount,
+            offset = offset ?: -1,
+            mode = mode,
+        )
+    }
+
+    private fun saveCurrentReadingPosition() {
+        if (positionPreviewActive) return
+        val uri = intent.data ?: return
+        val position = currentReadingPosition() ?: return
+        if (position != lastSavedPosition) {
+            readingPositions.write(uri, position)
+            lastSavedPosition = position
+        }
+    }
+
+    private fun updateHudColors() {
+        val color = if (isMangaMode || config.darkMode) Color.LTGRAY else Color.DKGRAY
+        binding.readerClock.setTextColor(color)
+        binding.bookProgress.setTextColor(color)
+    }
+
+    private fun indexBookPages(b: EpubBook) {
+        val view = binding.verticalView
+        val key = view.paginationKey()
+        if (key.width <= 0 || key.height <= 0 || key == requestedKey) return
+        indexJob?.cancel()
+        requestedKey = key
+        if (bookPageIndexes.containsKey(key)) return
+        val count = view.snapshotPageCounter({ b.resources[it] }, b.textOrientationClasses)
+        indexJob = lifecycleScope.launch {
+            delay(150)
+            try {
+                val offsets = withContext(Dispatchers.Default) {
+                    val offsets = IntArray(b.spine.size + 1)
+                    b.spine.forEachIndexed { i, item ->
+                        coroutineContext.ensureActive()
+                        val nodes = b.resources[item.href]?.let {
+                            ContentExtractor.extractFromBytes(it, item.href.substringBeforeLast('/', ""), item.href)
+                        }.orEmpty()
+                        offsets[i + 1] = offsets[i] + count(nodes)
+                    }
+                    offsets
+                }
+                if (requestedKey == key && useNativeVertical) {
+                    bookPageIndexes[key] = offsets
+                    while (bookPageIndexes.size > 4) {
+                        bookPageIndexes.remove(bookPageIndexes.keys.first())
+                    }
+                    refreshBookProgress()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("JpnEpubPager", "Book pagination failed", e)
+                if (requestedKey == key) binding.bookProgress.text = ""
+            }
+        }
+    }
+
+    private fun refreshBookProgress() {
+        val b = book ?: return
+        binding.bookProgress.text = when {
+            pageCount == 0 -> ""
+            isMangaMode -> "${pageIndex + 1}/$pageCount"
+            useNativeVertical -> {
+                val offsets = requestedKey?.let { bookPageIndexes[it] }
+                if (offsets == null) getString(R.string.indexing_book_pages)
+                else "${offsets[currentChapter] + pageIndex + 1}/${offsets.last()}"
+            }
+            b.spine.size == 1 -> "${pageIndex + 1}/$pageCount"
+            // The WebView only measures the loaded chapter. Do not present its count as book-wide.
+            else -> getString(R.string.horizontal_page_progress, pageIndex + 1, pageCount)
+        }
     }
 
     private fun toggleBars() {
@@ -594,6 +755,15 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private fun previewNativeFont(sizeSp: Int) {
+        val pixels = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP, sizeSp.toFloat(), resources.displayMetrics
+        )
+        binding.verticalView.setStyle(
+            fontSizePx = pixels, darkMode = config.darkMode, bold = config.bold,
+        )
+    }
+
     private fun showSettingsDialog() {
         val dialogBinding = DialogSettingsBinding.inflate(layoutInflater)
         dialogBinding.seekFontSize.progress = config.fontSizePx
@@ -602,30 +772,83 @@ class ReaderActivity : AppCompatActivity() {
         dialogBinding.switchRtlPage.isChecked = config.rtlPageTurn
         dialogBinding.switchDarkMode.isChecked = config.darkMode
         dialogBinding.switchBold.isChecked = config.bold
+        dialogBinding.switchAnimateTurns.isChecked = config.animateTurns
+        dialogBinding.turnStyles.check(
+            if (config.pageTurnStyle == TurnAnimation.PAPER) R.id.stylePaper else R.id.styleSlide
+        )
+        fun showTurnStyles(enabled: Boolean) {
+            dialogBinding.styleSlide.isEnabled = enabled
+            dialogBinding.stylePaper.isEnabled = enabled
+        }
+        showTurnStyles(config.animateTurns)
+        dialogBinding.switchAnimateTurns.setOnCheckedChangeListener { _, checked ->
+            showTurnStyles(checked)
+        }
 
+        val originalFont = config.fontSizePx
+        val originalPosition = currentReadingPosition()
+        val originalVerticalPosition = binding.verticalView.captureReadingPosition()
+        val originalPage = binding.verticalView.currentPageIndex()
+        positionPreviewActive = true
+        val originalWebZoom = binding.webView.settings.textZoom
+        var applied = false
+        var previewed = originalFont
+        var pendingSize = originalFont
+        val preview = Runnable {
+            if (pendingSize != previewed && !isMangaMode) {
+                previewed = pendingSize
+                if (useNativeVertical) {
+                    previewNativeFont(previewed)
+                    originalVerticalPosition?.let { binding.verticalView.restoreReadingPosition(it) }
+                } else {
+                    binding.webView.settings.textZoom = Math.round(100f * previewed / 18)
+                }
+            }
+        }
         dialogBinding.seekFontSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 dialogBinding.tvFontSizeValue.text = progress.toString()
+                if (fromUser) {
+                    pendingSize = progress
+                    binding.root.removeCallbacks(preview)
+                    binding.root.postOnAnimation(preview)
+                }
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                binding.root.removeCallbacks(preview)
+                preview.run()
+            }
         })
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setView(dialogBinding.root)
             .setPositiveButton("適用") { _, _ ->
+                binding.root.removeCallbacks(preview)
+                preview.run()
+                applied = true
+                val previous = config
                 config = config.copy(
                     fontSizePx = dialogBinding.seekFontSize.progress,
                     verticalWriting = dialogBinding.switchVertical.isChecked,
                     rtlPageTurn = dialogBinding.switchRtlPage.isChecked,
+                    animateTurns = dialogBinding.switchAnimateTurns.isChecked,
+                    pageTurnStyle = if (dialogBinding.stylePaper.isChecked)
+                        TurnAnimation.PAPER else TurnAnimation.SLIDE,
                     darkMode = dialogBinding.switchDarkMode.isChecked,
                     bold = dialogBinding.switchBold.isChecked
                 ).withDarkMode()
                 ReaderConfig.save(this, config)
-                renderer = book?.let { EpubRenderer(it, config) }
-                if (!isMangaMode) {
-                    useNativeVertical = (book?.isVertical == true) && config.verticalWriting
+                binding.pager.cancelTurn()
+                // Changing only page-turn preferences must not reset the chapter.
+                if (isMangaMode || (previous.fontSizePx == config.fontSizePx &&
+                        previous.verticalWriting == config.verticalWriting &&
+                        previous.darkMode == config.darkMode && previous.bold == config.bold)) {
+                    return@setPositiveButton
                 }
+                renderer = book?.let { EpubRenderer(it, config) }
+                val wasVertical = useNativeVertical
+                useNativeVertical = (book?.isVertical == true) && config.verticalWriting
                 val fontSizePx = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_SP,
                     config.fontSizePx.toFloat(),
@@ -637,24 +860,50 @@ class ReaderActivity : AppCompatActivity() {
                     bold = config.bold,
                 )
                 showActiveRenderer()
-                if (isMangaMode) {
-                    book?.let { loadMangaPages(it) }
+                if (!wasVertical || !useNativeVertical) {
+                    loadChapter(currentChapter, resume = originalPosition)
                 } else {
-                    loadChapter(currentChapter)
+                    originalVerticalPosition?.let { binding.verticalView.restoreReadingPosition(it) }
                 }
             }
             .setNegativeButton("キャンセル", null)
             .setOnDismissListener {
+                binding.root.removeCallbacks(preview)
+                if (!applied && previewed != originalFont) {
+                    if (useNativeVertical) {
+                        previewNativeFont(originalFont)
+                        binding.verticalView.jumpToPage(originalPage)
+                    } else {
+                        binding.webView.settings.textZoom = originalWebZoom
+                    }
+                }
                 // 設定を開くには barsVisible=true の状態から入るため、
                 // ダイアログ終了時にもそのままだと左右タップで頁送りが効かない
                 // (barsVisible 中は super に委譲されるだけでページ操作が走らない)。
                 // ここで自動的に bars を閉じて通常の閲覧モードへ戻す。
                 if (barsVisible) toggleBars()
+                positionPreviewActive = false
+                saveCurrentReadingPosition()
             }
             .show()
+        // Keep the upper part of the actual page visible while dragging the font slider.
+        dialog.window?.apply {
+            setGravity(android.view.Gravity.BOTTOM)
+            clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            val maxHeight = (binding.root.height * 0.58f).toInt()
+            val measured = decorView.height
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            decorView.post {
+                if (dialog.isShowing && maxHeight > 0 && maxOf(measured, decorView.height) > maxHeight) {
+                    setLayout(ViewGroup.LayoutParams.MATCH_PARENT, maxHeight)
+                }
+            }
+        }
     }
 
     override fun onPause() {
+        saveCurrentReadingPosition()
+        binding.pager.cancelTurn()
         super.onPause()
         ReaderConfig.save(this, config)
     }
@@ -664,10 +913,13 @@ class ReaderActivity : AppCompatActivity() {
         fun nextChapter() { runOnUiThread { navigateNext() } }
 
         @JavascriptInterface
-        fun prevChapter() { runOnUiThread { navigatePrev() } }
+        fun prevChapter() { runOnUiThread {
+            pendingStartFromEnd = currentChapter > 0
+            navigatePrev()
+        } }
 
         @JavascriptInterface
-        fun onPage(page: Int, total: Int) { runOnUiThread { updateProgress(page, total) } }
+        fun onPage(page: Int, total: Int) { runOnUiThread { if (!useNativeVertical && !isMangaMode) updateProgress(page, total) } }
 
         @JavascriptInterface
         fun log(msg: String) { Log.d("JpnEpubPager", msg) }

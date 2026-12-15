@@ -65,7 +65,7 @@ sealed class ContentNode {
 
     /** 見出し内の構成要素 (文字列 / 外字画像)。 */
     sealed class HeadingPart {
-        data class Text(val text: String) : HeadingPart()
+        data class Text(val text: String, val reading: String = "") : HeadingPart()
         data class Image(val src: String) : HeadingPart()
     }
 

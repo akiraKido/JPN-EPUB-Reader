@@ -21,6 +21,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val bookList = mutableListOf<BookEntry>()
     private lateinit var adapter: BookshelfAdapter
+    private lateinit var bookshelf: BookshelfStore
 
     data class BookEntry(
         val title: String,
@@ -37,10 +38,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding.root)
+        setSafeContentView(binding.root)
 
         setSupportActionBar(binding.toolbar)
 
+        bookshelf = BookshelfStore(getSharedPreferences("bookshelf", MODE_PRIVATE))
+        bookList.addAll(bookshelf.read())
         adapter = BookshelfAdapter(bookList) { entry ->
             launchReader(entry.uri)
         }
@@ -71,23 +74,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openEpub(uri: Uri) {
-        contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION
-        )
+        val existing = bookList.firstOrNull { it.uri == uri }
+        if (existing != null) {
+            launchReader(existing.uri)
+            return
+        }
 
         lifecycleScope.launch {
             try {
+                // ACTION_OPEN_DOCUMENT grants a URI that can survive app restarts.
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 val book = withContext(Dispatchers.IO) {
                     EpubParser(this@MainActivity).parse(uri)
                 }
 
-                bookList.add(BookEntry(book.title, book.author, uri))
-                adapter.notifyItemInserted(bookList.size - 1)
+                val entry = BookEntry(book.title, book.author, uri)
+                if (bookList.none { it.uri == uri }) {
+                    bookList.add(entry)
+                    bookshelf.write(bookList)
+                    adapter.notifyItemInserted(bookList.lastIndex)
+                }
                 updateEmptyState()
-
                 launchReader(uri)
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(
                     this@MainActivity,
                     "${getString(com.jpnepub.reader.R.string.error_open_file)}: ${e.message}",
