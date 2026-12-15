@@ -66,7 +66,7 @@ class ReaderActivity : AppCompatActivity() {
     private var webStartFromEnd = false
     private var webResume: SavedReadingPosition? = null
     private var webFirstTextOffset = -1
-    private var lastWebVisualRequest = -1
+    private var webVisualRequest = 0L
     private var currentTextBreak = -1
     private val textAnchorScript by lazy {
         assets.open("text-page-anchor.js").bufferedReader().use { it.readText() }
@@ -360,7 +360,7 @@ class ReaderActivity : AppCompatActivity() {
 (function() {
     if (window.JpnEpubPagerGeneration === $generation) return;
     window.JpnEpubPagerGeneration = $generation;
-    ${if (indexText) textAnchorScript else ""}
+    $textAnchorScript
     function L(m){ try { JpnEpubBridge.log(String(m)); } catch(e){} }
     function setup() {
         var html = document.documentElement;
@@ -380,10 +380,10 @@ class ReaderActivity : AppCompatActivity() {
         var clientW = window.innerWidth || html.clientWidth;
         var clientH = window.innerHeight || html.clientHeight;
         if (clientW < 1 || clientH < 1) { setTimeout(setup, 100); return; }
-        var bs = getComputedStyle(body);
-        var pR = parseInt(bs.paddingRight, 10) || 0;
-        var pL = parseInt(bs.paddingLeft, 10) || 0;
-        var pageW = Math.max(1, clientW - pL - pR);
+        var gutter = Math.min(24, Math.max(16, Math.round(clientW * .04)));
+        gutter = Math.min(gutter, Math.floor(clientW / 4));
+        var pageW = Math.max(1, clientW - 2 * gutter);
+        prepareHorizontalProse(body);
         html.style.setProperty('margin', '0', 'important');
         html.style.setProperty('padding', '0', 'important');
         html.style.setProperty('width', clientW + 'px', 'important');
@@ -396,7 +396,9 @@ class ReaderActivity : AppCompatActivity() {
         body.style.setProperty('height', clientH + 'px', 'important');
         body.style.setProperty('overflow', 'visible', 'important');
         body.style.setProperty('direction', 'ltr', 'important');
-        body.style.setProperty('column-gap', (pL + pR) + 'px', 'important');
+        body.style.setProperty('padding-left', gutter + 'px', 'important');
+        body.style.setProperty('padding-right', gutter + 'px', 'important');
+        body.style.setProperty('column-gap', (2 * gutter) + 'px', 'important');
         body.style.setProperty('column-width', pageW + 'px', 'important');
         body.style.setProperty('column-fill', 'auto', 'important');
         var anchors = $indexText ? makeTextAnchors(body) : null;
@@ -413,7 +415,7 @@ class ReaderActivity : AppCompatActivity() {
             if (split) split.style.setProperty('break-before', value ? 'column' : 'auto', 'important');
         }
         function totalPages() {
-            return Math.max(1, Math.round(Math.max(html.scrollWidth, body.scrollWidth + pR) / clientW));
+            return Math.max(1, Math.round(Math.max(html.scrollWidth, body.scrollWidth + gutter) / clientW));
         }
         function columnAt(offset, total, fallback) {
             var at = anchors && offset >= 0 ? anchors.anchorRect(offset) : null;
@@ -421,7 +423,7 @@ class ReaderActivity : AppCompatActivity() {
                 Math.floor((at.left + scroller.scrollLeft + 0.25) / clientW))) : fallback;
         }
         setForced(forced);
-        setTimeout(function() {
+        function afterLayout() {
             var total = totalPages();
             L('H total='+total);
             var initial = columnAt($resumeText, total, $initialPage);
@@ -452,7 +454,12 @@ class ReaderActivity : AppCompatActivity() {
                 }
             };
             window.JpnEpubPager.go();
-        }, 300);
+        }
+        // Resolve the chapter's fonts before calculating line and column breaks.
+        // The turn itself only reveals the calculated column, not an interim font layout.
+        function settledLayout() { requestAnimationFrame(function() { requestAnimationFrame(afterLayout); }); }
+        if (document.fonts) document.fonts.ready.then(settledLayout, settledLayout);
+        else settledLayout();
     }
     if (document.readyState === 'complete' || document.readyState === 'interactive') {
         setTimeout(setup, 50);
@@ -1261,22 +1268,18 @@ class ReaderActivity : AppCompatActivity() {
                 updateProgress(page, total)
                 binding.progressBar.visibility = View.GONE
             }
-            val web = binding.webView
-            if (web.visibility == View.VISIBLE) {
-                ready()
-            } else if (lastWebVisualRequest != generation) {
-                lastWebVisualRequest = generation
-                // JS reports the desired column only after setting scrollLeft.
-                // Wait for WebView's compositor too, not just onPageFinished.
-                web.postVisualStateCallback(generation.toLong(), object : WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) {
-                        if (requestId != chapterLoadGeneration.toLong() || useNativeVertical ||
-                            isMangaMode || isFinishing || isDestroyed) return
-                        showActiveRenderer()
-                        ready()
-                    }
-                })
-            }
+            val request = ++webVisualRequest
+            // A WebView scroll, or a reflow at a pinned page boundary, isn't
+            // ready when JS returns. Keep the old sheet until the target is
+            // committed to the compositor, including on normal in-mode turns.
+            binding.webView.postVisualStateCallback(request, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (requestId != webVisualRequest || generation != chapterLoadGeneration ||
+                        useNativeVertical || isMangaMode || isFinishing || isDestroyed) return
+                    if (binding.webView.visibility != View.VISIBLE) showActiveRenderer()
+                    ready()
+                }
+            })
         } }
 
         @JavascriptInterface

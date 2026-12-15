@@ -52,11 +52,13 @@ class SmallKanaSpacingTest {
         assertTrue(glyphs[0].x > glyphs[1].x)
     }
 
-    @Test fun annotationsKeepTheirUnchangedInternalGeometry() {
-        val annotated = layout(600, ContentNode.Ruby("ウェイ", "うぇい"), justify = false).pages.single().glyphs
+    @Test fun smallTsuGapIsTightenedInsideRubyWithoutDroppingItsReading() {
+        val annotated = layout(950, ContentNode.Ruby("黄燐マッチ", "ルーシファー"), justify = false)
+            .pages.single().glyphs
         val bases = annotated.filterNot { it.isRuby }
+        assertEquals("黄燐マッチ", bases.joinToString("") { it.text })
         assertEquals(40f, bases[1].y - bases[0].y, .001f)
-        assertEquals(40f, bases[2].y - bases[1].y, .001f)
-        assertEquals("うぇい", annotated.filter { it.isRuby }.joinToString("") { it.text })
+        assertTrue(bases[4].y - bases[3].y in 29f..35f)
+        assertEquals("ルーシファー", annotated.filter { it.isRuby }.joinToString("") { it.text })
     }
 }

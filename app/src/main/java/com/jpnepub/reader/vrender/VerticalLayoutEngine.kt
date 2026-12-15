@@ -145,11 +145,13 @@ class VerticalLayoutEngine(
 
         // Small kana use the same font size; only their trailing white space
         // gets a mild optical trim. Cache each ink-bound shift once per layout.
-        val smallKanaTrim = minOf(fontSize * .12f, advance * .15f)
+        fun smallKanaTrim(cp: Int): Float = if (cp == 'ッ'.code || cp == 'っ'.code) {
+            minOf(fontSize * .17f, advance * .18f)
+        } else minOf(fontSize * .12f, advance * .15f)
         val smallKanaOffsets = HashMap<Int, Float>()
         val smallKanaBounds = Rect()
         fun kanaAdvance(cp: Int, scale: Float): Float =
-            if (scale == 1f && isOpticalSmallKana(cp)) advance - smallKanaTrim else advance * scale
+            if (scale == 1f && isOpticalSmallKana(cp)) advance - smallKanaTrim(cp) else advance * scale
 
         fun smallKanaYShift(cp: Int, text: String): Float = smallKanaOffsets.getOrPut(cp) {
             paint.getTextBounds(text, 0, text.length, smallKanaBounds)
@@ -273,6 +275,9 @@ class VerticalLayoutEngine(
         fun rubyPitch(baseCount: Int, readingCount: Int, scale: Float): Float =
             maxOf(advance * scale, rubySize * 0.72f * readingCount / baseCount)
 
+        fun rubyCell(cp: Int, pitch: Float, scale: Float): Float =
+            if (pitch > advance * scale + metricsTolerance) pitch else kanaAdvance(cp, scale)
+
         fun classifyImage(nodeIndex: Int, node: ContentNode.Image, dims: Pair<Int, Int>?) =
             ImageRoleClassifier.classify(
                 ImageRoleClassifier.Input(
@@ -352,8 +357,11 @@ class VerticalLayoutEngine(
         fun peekRuby(base: String, reading: String, index: Int, scale: Float): InlineUnit? {
             val count = base.codePointCount(0, base.length)
             if (count == 0) return null
-            val span = count * rubyPitch(count, reading.codePointCount(0, reading.length), scale)
-            val extent = span - advance * scale + fm.descent * scale
+            val pitch = rubyPitch(count, reading.codePointCount(0, reading.length), scale)
+            val span = base.codePoints().toArray().fold(0f) { sum, cp -> sum + rubyCell(cp, pitch, scale) }
+            val last = base.codePointBefore(base.length)
+            val extent = span - rubyCell(last, pitch, scale) +
+                (pitch - advance * scale) + fm.descent * scale
             return InlineUnit(base.codePointAt(0), base.codePointBefore(base.length), span, extent, index + 1)
         }
 
@@ -394,10 +402,13 @@ class VerticalLayoutEngine(
             val step = advance * scale
             // 極端に長い読みには親字の前後に余白を足し、縮小しすぎない。
             val pitch = rubyPitch(n, m, scale)
+            val baseCodePoints = base.codePoints().toArray()
+            val offsets = FloatArray(n + 1)
+            for (i in 0 until n) offsets[i + 1] = offsets[i] + rubyCell(baseCodePoints[i], pitch, scale)
             val descent = fm.descent * scale
             val fullHeight = bottomEdge - firstRowBaseline - descent + step
             fun available() = bottomEdge - rowY - descent + step
-            if (!isFirstGlyphOfColumn && n * pitch > available() && n * pitch <= fullHeight) {
+            if (!isFirstGlyphOfColumn && offsets[n] > available() && offsets[n] <= fullHeight) {
                 startNewColumn(automatic = true)
             }
             var basePos = 0
@@ -405,21 +416,30 @@ class VerticalLayoutEngine(
             var placed = 0
             var read = 0
             while (placed < n) {
-                if (!isFirstGlyphOfColumn && available() < pitch) startNewColumn(automatic = true)
-                val count = minOf(n - placed, (available() / pitch).toInt().coerceAtLeast(1))
-                val span = minOf(count * pitch, available().coerceAtLeast(step))
+                if (!isFirstGlyphOfColumn && available() < offsets[placed + 1] - offsets[placed]) {
+                    startNewColumn(automatic = true)
+                }
+                var count = 1
+                while (placed + count < n && offsets[placed + count + 1] - offsets[placed] <= available()) {
+                    count++
+                }
+                val span = minOf(offsets[placed + count] - offsets[placed], available().coerceAtLeast(step))
                 val centerX = currentColumnCenterX()
-                val startY = rowY + (span - count * step) / 2f
-                var clusterBottom = startY + (count - 1) * step + descent
+                val startY = rowY + (span - (offsets[placed + count] - offsets[placed]) + pitch - step) / 2f
+                var clusterBottom = startY
                 val clusterFirst = base.codePointAt(basePos)
                 resolvePendingAnchors()
                 repeat(count) { i ->
                     val cp = base.codePointAt(basePos)
                     basePos += Character.charCount(cp)
                     val ch = if (Character.isBmpCodePoint(cp)) normalizeForVertical(cp.toChar()) else null
+                    val glyphText = ch?.toString() ?: String(Character.toChars(cp))
+                    val y = startY + offsets[placed + i] - offsets[placed] +
+                        if (scale == 1f && isOpticalSmallKana(cp)) smallKanaYShift(cp, glyphText) else 0f
+                    clusterBottom = maxOf(clusterBottom, y + descent)
                     currentGlyphs.add(PositionedGlyph(
-                        text = ch?.toString() ?: String(Character.toChars(cp)),
-                        x = centerX, y = startY + i * step,
+                        text = glyphText,
+                        x = centerX, y = y,
                         rotated = ch != null && needsRotation(ch, ""),
                         isRuby = false, sizeScale = scale, bold = scale > 1f,
                     ))

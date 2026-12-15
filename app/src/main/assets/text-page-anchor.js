@@ -1,3 +1,25 @@
+// Normalise only prose paragraphs. Keep title pages, captions and lists as authored.
+function prepareHorizontalProse(body) {
+    var doc = body.ownerDocument;
+    var paragraphs = body.querySelectorAll('p:not(.book, .by, .name, nav p, figure p, figcaption p, [role="heading"])');
+    for (var p of paragraphs) {
+        var walker = doc.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        var first = null, whitespace = [];
+        for (var n; (n = walker.nextNode()); ) {
+            if (!n.parentElement || n.parentElement.closest('rt,rp,script,style')) continue;
+            var stripped = n.data.replace(/^[\s\u3000]+/, '');
+            if (stripped !== n.data) whitespace.push([n, stripped]);
+            if (stripped.length) { first = n; break; }
+        }
+        if (!first) continue; // blank lines or image-only paragraphs
+        for (var entry of whitespace) entry[0].data = entry[1];
+        p.style.setProperty('text-indent', '1em', 'important');
+        p.style.setProperty('text-align', 'justify', 'important');
+        p.style.setProperty('text-align-last', 'start', 'important');
+        p.style.setProperty('line-break', 'strict', 'important');
+    }
+}
+
 // Offsets count readable Unicode characters, not HTML, ruby readings or whitespace.
 function makeTextAnchors(body) {
     var doc = body.ownerDocument, items = [], ordinal = 0;
@@ -49,6 +71,15 @@ function makeTextAnchors(body) {
         var anchor = locate(offset);
         if (offset <= 0 || !anchor) return null;
         var start = anchor.item.node;
+        var para = start.parentElement.closest('p');
+        var midParagraph = false;
+        if (para) {
+            var leading = doc.createRange();
+            leading.selectNodeContents(para);
+            leading.setEnd(start, anchor.item.starts[anchor.i]);
+            midParagraph = /\S/.test(leading.toString());
+            if (midParagraph) para.setAttribute('data-jpnepub-split', '');
+        }
         var top = start;
         while (top.parentNode !== body) top = top.parentNode;
         var continuation = doc.createRange();
@@ -62,7 +93,15 @@ function makeTextAnchors(body) {
             tail.appendChild(newRoot);
         }
         newRoot.style.setProperty('break-before', 'column', 'important');
-        newRoot.style.setProperty('text-indent', '0', 'important');
+        if (midParagraph) {
+            var continued = newRoot.matches('[data-jpnepub-split]') ? newRoot :
+                newRoot.querySelector('[data-jpnepub-split]');
+            para.removeAttribute('data-jpnepub-split');
+            if (continued) {
+                continued.removeAttribute('data-jpnepub-split');
+                continued.style.setProperty('text-indent', '0', 'important');
+            }
+        }
         body.insertBefore(tail, top.nextSibling);
         return newRoot;
     }
