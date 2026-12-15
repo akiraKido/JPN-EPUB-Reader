@@ -1,0 +1,172 @@
+// Horizontal spreads keep the active leaf on the right. The left leaf is its
+// predecessor in the book's left-to-right reading order.
+function setupHorizontalPager(options) {
+    var html = document.documentElement, body = document.body;
+    if (!body) return;
+    var chapterStyle = document.getElementById('jpnepub-font-fallback');
+    var report = function(page, total, textOffset, leaves) {
+        JpnEpubBridge.onPage(options.generation, page, total, textOffset, leaves);
+    };
+    if (chapterStyle && chapterStyle.dataset.fixedPage === 'true') {
+        window.JpnEpubPager = {
+            next: function() { JpnEpubBridge.nextChapter(); },
+            prev: function() { JpnEpubBridge.prevChapter(); }
+        };
+        report(0, 1, -1, 1);
+        return;
+    }
+
+    var scroller = document.scrollingElement || html;
+    var clientW = 0, clientH = 0, pitch = 0, leaves = 1, leadingLeaf = 0, zoom = 1;
+    var coverW = options.coverW, coverH = options.coverH;
+    function important(el, name, val) { el.style.setProperty(name, val, 'important'); }
+    function size(el, name, val) { important(el, name, val + 'px'); }
+    function gutter(w) { return Math.min(24, Math.max(16, Math.round(w * .04)), Math.floor(w / 4)); }
+
+    prepareHorizontalProse(body);
+    for (var name of ['margin', 'padding']) important(html, name, '0');
+    important(html, 'overflow', 'hidden');
+    important(html, 'direction', 'ltr');
+    important(body, 'margin', '0');
+    important(body, 'box-sizing', 'border-box');
+    important(body, 'position', 'relative');
+    important(body, 'overflow', 'visible');
+    important(body, 'direction', 'ltr');
+    important(body, 'column-fill', 'auto');
+    var anchors = makeTextAnchors(body);
+    var split = options.breakAt > 0 ? anchors.breakBefore(options.breakAt) : null;
+    if (split) anchors = makeTextAnchors(body);
+    var forced = Boolean(split && (options.resumeText < 0 || options.resumeText >= options.breakAt));
+
+    // Extend the scroll range by the trailing padding, without generating a
+    // flow column. Range measurement below excludes this invisible track.
+    var spacer = document.createElement('span');
+    spacer.setAttribute('aria-hidden', 'true');
+    spacer.style.cssText = 'position:absolute!important;top:0!important;width:1px!important;height:1px!important;pointer-events:none!important;';
+    body.appendChild(spacer);
+
+    var crease = document.createElement('div');
+    crease.setAttribute('aria-hidden', 'true');
+    crease.style.cssText = 'position:fixed;top:0;bottom:0;left:50%;width:24px;transform:translateX(-50%);pointer-events:none;z-index:5;display:none;';
+    crease.style.background = options.dark
+        ? 'linear-gradient(to right,transparent,rgba(0,0,0,.38),transparent)'
+        : 'linear-gradient(to right,transparent,rgba(56,41,29,.19),transparent)';
+    html.appendChild(crease);
+
+    function configure() {
+        var w = window.innerWidth || html.clientWidth;
+        var h = window.innerHeight || html.clientHeight;
+        if (w === clientW && h === clientH || w < 1 || h < 1) return false;
+        clientW = w;
+        clientH = h;
+        leaves = w >= 600 && ((h >= 460 && w >= h * .82) || w >= h * 1.2) ? 2 : 1;
+        pitch = w / leaves;
+        leadingLeaf = leaves === 2 ? pitch : 0;
+        if (leaves === 1 && w >= 240 && w <= 560 && h >= 400 && w < h * .8) {
+            coverW = w;
+            coverH = h;
+            JpnEpubBridge.onCoverViewport(options.generation, w, h);
+        }
+        var measuredCover = leaves === 2 && coverW > 0 && coverH > 0;
+        var leafW = measuredCover ? coverW : pitch;
+        var leafH = measuredCover ? coverH : h;
+        zoom = Math.min(pitch / leafW, h / leafH);
+        var columnW = Math.max(1, leafW - 2 * gutter(leafW));
+        var columnGap = Math.max(0, pitch / zoom - columnW);
+        size(html, 'width', w);
+        size(html, 'height', h);
+        important(body, 'zoom', String(zoom));
+        size(body, 'width', w / zoom);
+        size(body, 'height', leafH);
+        size(body, 'left', leadingLeaf / zoom);
+        size(body, 'top', Math.max(0, (h / zoom - leafH) / 2));
+        size(body, 'padding-left', columnGap / 2);
+        size(body, 'padding-right', columnGap / 2);
+        size(body, 'column-gap', columnGap);
+        size(body, 'column-width', columnW);
+        important(body, 'column-count', String(leaves));
+        crease.style.display = leaves === 2 ? 'block' : 'none';
+        return true;
+    }
+    function setForced(value) {
+        forced = value;
+        if (split) important(split, 'break-before', value ? 'column' : 'auto');
+    }
+    function totalPages() {
+        var range = document.createRange();
+        range.setStart(body, 0);
+        range.setEndBefore(spacer);
+        var right = range.getBoundingClientRect().right + scroller.scrollLeft - leadingLeaf;
+        var total = Math.max(1, Math.ceil((right - .5) / pitch));
+        size(spacer, 'left', Math.max(0, total * pitch / zoom - 1));
+        return total;
+    }
+    function columnAt(offset, total, fallback) {
+        var at = offset >= 0 ? anchors.anchorRect(offset) : null;
+        return at ? Math.max(0, Math.min(total - 1,
+            Math.floor((at.left + scroller.scrollLeft - leadingLeaf + .25) / pitch))) : fallback;
+    }
+    setForced(forced);
+    configure();
+
+    function afterLayout() {
+        if (pitch < 1) {
+            configure();
+            requestAnimationFrame(afterLayout);
+            return;
+        }
+        var total = totalPages();
+        var initial = options.fromEnd ? total - 1 : columnAt(options.resumeText, total,
+            Math.max(0, Math.min(total - 1, Math.round((total - 1) * options.fraction))));
+        var pager = {
+            p: initial, n: total, first: -1,
+            switchBoundary: function(toPinned) {
+                setForced(toPinned);
+                this.n = totalPages();
+                this.p = columnAt(toPinned ? options.breakAt : options.breakAt - 1, this.n,
+                    Math.max(0, Math.min(this.n - 1, this.p + (toPinned ? leaves : -leaves))));
+                this.go();
+            },
+            next: function() {
+                if (split && !forced && this.p + leaves > columnAt(options.breakAt - 1, this.n, this.n - 1)) {
+                    this.switchBoundary(true);
+                } else if (this.p < this.n - 1) {
+                    this.p = Math.min(this.n - 1, this.p + leaves); this.go();
+                } else JpnEpubBridge.nextChapter();
+            },
+            prev: function() {
+                var pinned = split && forced ? columnAt(options.breakAt, this.n, -1) : -1;
+                if (pinned >= 0 && this.p >= pinned && this.p - leaves < pinned && this.p > 0) {
+                    this.switchBoundary(false);
+                } else if (this.p > 0) {
+                    this.p = Math.max(0, this.p - leaves); this.go();
+                } else JpnEpubBridge.prevChapter();
+            },
+            go: function() {
+                scroller.scrollLeft = this.p * pitch;
+                this.first = anchors.firstOnPage(clientW, leadingLeaf);
+                report(this.p, this.n, this.first, leaves);
+            }
+        };
+        window.JpnEpubPager = pager;
+        pager.go();
+        var scheduled = false;
+        window.addEventListener('resize', function() {
+            if (scheduled) return;
+            scheduled = true;
+            requestAnimationFrame(function() {
+                scheduled = false;
+                var previousTotal = pager.n;
+                if (!configure()) return;
+                pager.n = totalPages();
+                pager.p = columnAt(pager.first, pager.n, Math.round((pager.n - 1) * pager.p /
+                    Math.max(1, previousTotal - 1)));
+                pager.go();
+            });
+        });
+    }
+
+    function settledLayout() { requestAnimationFrame(function() { requestAnimationFrame(afterLayout); }); }
+    if (document.fonts) document.fonts.ready.then(settledLayout, settledLayout);
+    else settledLayout();
+}

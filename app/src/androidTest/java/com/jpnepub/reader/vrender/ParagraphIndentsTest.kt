@@ -28,4 +28,25 @@ class ParagraphIndentsTest {
         assertEquals(input, withNovelParagraphIndents(input))
         assertEquals(listOf(body), withNovelParagraphIndents(listOf(body)))
     }
+
+    @Test fun quotedParagraphStartsAtTheMarginEvenWithAnAuthoredIndent() {
+        val a = ContentNode.Anchor("speech")
+        val speech = ContentNode.TextRun("「聞いて」", "spoken")
+        val nested = ContentNode.Ruby(" 『空』", "そら")
+        val proseWithQuote = ContentNode.TextRun("彼は「聞いて」と言った。")
+        assertEquals(
+            listOf(a, speech, ContentNode.ParaBreak, nested.copy(base = "『空』"),
+                ContentNode.ParaBreak, blank, proseWithQuote),
+            withNovelParagraphIndents(listOf(blank, a, speech.copy(text = "　" + speech.text),
+                ContentNode.ParaBreak, nested, ContentNode.ParaBreak, proseWithQuote)),
+        )
+    }
+
+    @Test fun lineAndPageContinuationDoNotIntroduceParagraphIndent() {
+        val text = ContentNode.TextRun("「帰ろう」")
+        val continuation = ContentNode.TextRun("帰った。")
+        val nodes = listOf(text, ContentNode.LineBreak, continuation,
+            ContentNode.ReadingPageBreak, continuation)
+        assertEquals(nodes, withNovelParagraphIndents(nodes))
+    }
 }

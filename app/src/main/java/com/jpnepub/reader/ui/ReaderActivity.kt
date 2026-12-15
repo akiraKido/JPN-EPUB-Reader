@@ -66,10 +66,16 @@ class ReaderActivity : AppCompatActivity() {
     private var webStartFromEnd = false
     private var webResume: SavedReadingPosition? = null
     private var webFirstTextOffset = -1
+    private var webVisibleLeaves = 1
+    private val webCoverViewport by lazy {
+        getSharedPreferences("horizontal_cover_viewport", MODE_PRIVATE)
+    }
     private var webVisualRequest = 0L
     private var currentTextBreak = -1
     private val textAnchorScript by lazy {
-        assets.open("text-page-anchor.js").bufferedReader().use { it.readText() }
+        listOf("text-page-anchor.js", "horizontal-pager.js").joinToString("\n") { name ->
+            assets.open(name).bufferedReader().use { it.readText() }
+        }
     }
     private var nativeLoadedChapter: Int? = null
     private var chapterLoadGeneration = 0
@@ -352,120 +358,22 @@ class ReaderActivity : AppCompatActivity() {
         val generation = chapterLoadGeneration
         val resumeText = if (webStartFromEnd) -1 else webResume?.textOffset ?: -1
         val breakAt = webResume?.textBreak ?: -1
-        val indexText = book?.isVertical == true
-        val initialPage = if (webStartFromEnd) "total - 1" else webResume?.let {
-            "Math.min(total - 1, Math.max(0, Math.round((total - 1) * ${it.fraction})))"
-        } ?: "0"
+        val fraction = webResume?.fraction ?: 0f
+        val coverW = webCoverViewport.getInt("width", 0)
+        val coverH = webCoverViewport.getInt("height", 0)
         return """
 (function() {
     if (window.JpnEpubPagerGeneration === $generation) return;
     window.JpnEpubPagerGeneration = $generation;
     $textAnchorScript
-    function L(m){ try { JpnEpubBridge.log(String(m)); } catch(e){} }
     function setup() {
-        var html = document.documentElement;
-        var body = document.body;
-        if (!body) { setTimeout(setup, 100); return; }
-        var readerStyle = document.getElementById('jpnepub-font-fallback');
-        if (readerStyle && readerStyle.dataset.fixedPage === 'true') {
-            window.JpnEpubPager = {
-                p: 0, n: 1,
-                next: function() { JpnEpubBridge.nextChapter(); },
-                prev: function() { JpnEpubBridge.prevChapter(); },
-                go: function() { JpnEpubBridge.onPage($generation, 0, 1, -1); }
-            };
-            window.JpnEpubPager.go();
-            return;
-        }
-        var clientW = window.innerWidth || html.clientWidth;
-        var clientH = window.innerHeight || html.clientHeight;
-        if (clientW < 1 || clientH < 1) { setTimeout(setup, 100); return; }
-        var gutter = Math.min(24, Math.max(16, Math.round(clientW * .04)));
-        gutter = Math.min(gutter, Math.floor(clientW / 4));
-        var pageW = Math.max(1, clientW - 2 * gutter);
-        prepareHorizontalProse(body);
-        html.style.setProperty('margin', '0', 'important');
-        html.style.setProperty('padding', '0', 'important');
-        html.style.setProperty('width', clientW + 'px', 'important');
-        html.style.setProperty('height', clientH + 'px', 'important');
-        html.style.setProperty('overflow', 'hidden', 'important');
-        html.style.setProperty('direction', 'ltr', 'important');
-        body.style.setProperty('margin', '0', 'important');
-        body.style.setProperty('box-sizing', 'border-box', 'important');
-        body.style.setProperty('width', clientW + 'px', 'important');
-        body.style.setProperty('height', clientH + 'px', 'important');
-        body.style.setProperty('overflow', 'visible', 'important');
-        body.style.setProperty('direction', 'ltr', 'important');
-        body.style.setProperty('padding-left', gutter + 'px', 'important');
-        body.style.setProperty('padding-right', gutter + 'px', 'important');
-        body.style.setProperty('column-gap', (2 * gutter) + 'px', 'important');
-        body.style.setProperty('column-width', pageW + 'px', 'important');
-        body.style.setProperty('column-fill', 'auto', 'important');
-        var anchors = $indexText ? makeTextAnchors(body) : null;
-        var split = anchors && $breakAt > 0 ? anchors.breakBefore($breakAt) : null;
-        if (split) anchors = makeTextAnchors(body);
-        var scroller = document.scrollingElement || html;
-        var forced = Boolean(split && ($resumeText < 0 || $resumeText >= $breakAt));
-        // The page immediately *before* a pinned start uses natural flow.
-        // Otherwise forcing a new column can leave it with only a single line.
-        // On this boundary the preceding page may overlap the pinned page, but
-        // it never skips text, nor changes the exact start of the pinned page.
-        function setForced(value) {
-            forced = value;
-            if (split) split.style.setProperty('break-before', value ? 'column' : 'auto', 'important');
-        }
-        function totalPages() {
-            return Math.max(1, Math.round(Math.max(html.scrollWidth, body.scrollWidth + gutter) / clientW));
-        }
-        function columnAt(offset, total, fallback) {
-            var at = anchors && offset >= 0 ? anchors.anchorRect(offset) : null;
-            return at ? Math.max(0, Math.min(total - 1,
-                Math.floor((at.left + scroller.scrollLeft + 0.25) / clientW))) : fallback;
-        }
-        setForced(forced);
-        function afterLayout() {
-            var total = totalPages();
-            L('H total='+total);
-            var initial = columnAt($resumeText, total, $initialPage);
-            window.JpnEpubPager = {
-                p: initial, n: total,
-                switchBoundary: function(toPinned) {
-                    setForced(toPinned);
-                    this.n = totalPages();
-                    this.p = columnAt(toPinned ? $breakAt : $breakAt - 1, this.n,
-                        Math.max(0, Math.min(this.n - 1, this.p + (toPinned ? 1 : -1))));
-                    this.go();
-                },
-                next: function() {
-                    if (split && !forced && this.p >= columnAt($breakAt - 1, this.n, this.n - 1)) {
-                        this.switchBoundary(true);
-                    } else if (this.p < this.n - 1) { this.p++; this.go(); }
-                    else { JpnEpubBridge.nextChapter(); }
-                },
-                prev: function() {
-                    if (split && forced && this.p === columnAt($breakAt, this.n, -1) && this.p > 0) {
-                        this.switchBoundary(false);
-                    } else if (this.p > 0) { this.p--; this.go(); }
-                    else { JpnEpubBridge.prevChapter(); }
-                },
-                go: function() {
-                    scroller.scrollLeft = this.p * clientW;
-                    JpnEpubBridge.onPage($generation, this.p, this.n, anchors ? anchors.firstOnPage(clientW) : -1);
-                }
-            };
-            window.JpnEpubPager.go();
-        }
-        // Resolve the chapter's fonts before calculating line and column breaks.
-        // The turn itself only reveals the calculated column, not an interim font layout.
-        function settledLayout() { requestAnimationFrame(function() { requestAnimationFrame(afterLayout); }); }
-        if (document.fonts) document.fonts.ready.then(settledLayout, settledLayout);
-        else settledLayout();
+        setupHorizontalPager({
+            generation: $generation, resumeText: $resumeText, breakAt: $breakAt, fraction: $fraction,
+            fromEnd: $webStartFromEnd, coverW: $coverW, coverH: $coverH, dark: ${config.darkMode}
+        });
     }
-    if (document.readyState === 'complete' || document.readyState === 'interactive') {
-        setTimeout(setup, 50);
-    } else {
-        window.addEventListener('DOMContentLoaded', setup);
-    }
+    if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', setup);
+    else setup();
 })();
 """
     }
@@ -671,6 +579,7 @@ class ReaderActivity : AppCompatActivity() {
         chapterLoadGeneration++
         currentChapter = index
         webFirstTextOffset = -1
+        webVisibleLeaves = 1
         currentTextBreak = resume?.textBreak ?: -1
         refreshBookProgress()
         binding.progressBar.visibility = View.VISIBLE
@@ -827,6 +736,10 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private fun webPageLabel(): String = if (webVisibleLeaves == 2 && pageIndex > 0) {
+        "$pageIndex–${pageIndex + 1}"
+    } else (pageIndex + 1).toString()
+
     private fun refreshBookProgress() {
         val b = book ?: return
         binding.bookProgress.text = when {
@@ -840,9 +753,9 @@ class ReaderActivity : AppCompatActivity() {
                     "${offsets[currentChapter] + pageIndex + 1}/${offsets.last() - natural + pageCount}"
                 }
             }
-            b.spine.size == 1 -> "${pageIndex + 1}/$pageCount"
+            b.spine.size == 1 -> "${webPageLabel()}/$pageCount"
             // The WebView only measures the loaded chapter. Do not present its count as book-wide.
-            else -> getString(R.string.horizontal_page_progress, pageIndex + 1, pageCount)
+            else -> getString(R.string.horizontal_page_progress, webPageLabel(), pageCount)
         }
     }
 
@@ -1261,10 +1174,19 @@ class ReaderActivity : AppCompatActivity() {
         } }
 
         @JavascriptInterface
-        fun onPage(generation: Int, page: Int, total: Int, firstTextOffset: Int) { runOnUiThread {
+        fun onCoverViewport(generation: Int, width: Int, height: Int) { runOnUiThread {
+            if (generation == chapterLoadGeneration && !useNativeVertical && !isMangaMode &&
+                width in 240..560 && height in 400..1400 && width < height * .8f) {
+                webCoverViewport.edit().putInt("width", width).putInt("height", height).apply()
+            }
+        } }
+
+        @JavascriptInterface
+        fun onPage(generation: Int, page: Int, total: Int, firstTextOffset: Int, visibleLeaves: Int) { runOnUiThread {
             if (generation != chapterLoadGeneration || useNativeVertical || isMangaMode) return@runOnUiThread
             fun ready() {
                 webFirstTextOffset = firstTextOffset
+                webVisibleLeaves = visibleLeaves.coerceIn(1, 2)
                 updateProgress(page, total)
                 binding.progressBar.visibility = View.GONE
             }

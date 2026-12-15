@@ -13,7 +13,8 @@ function prepareHorizontalProse(body) {
         }
         if (!first) continue; // blank lines or image-only paragraphs
         for (var entry of whitespace) entry[0].data = entry[1];
-        p.style.setProperty('text-indent', '1em', 'important');
+        var dialogue = /^[「『“"]/.test(first.data);
+        p.style.setProperty('text-indent', dialogue ? '0' : '1em', 'important');
         p.style.setProperty('text-align', 'justify', 'important');
         p.style.setProperty('text-align-last', 'start', 'important');
         p.style.setProperty('line-break', 'strict', 'important');
@@ -105,22 +106,22 @@ function makeTextAnchors(body) {
         body.insertBefore(tail, top.nextSibling);
         return newRoot;
     }
-    function firstOnPage(width) {
+    function firstOnPage(width, leftEdge) {
         // In a horizontal CSS multi-column page the final character in a run
         // tells us whether the run reaches this screen; then bisect that run.
         for (var item of items) {
             var last = rect(item, item.starts.length - 1);
-            if (!last || last.right <= 0) continue;
+            if (!last || last.right <= leftEdge) continue;
             var lo = 0, hi = item.starts.length - 1;
             while (lo < hi) {
                 var mid = (lo + hi) >> 1;
                 var box = rect(item, mid);
-                if (box && box.right > 0) hi = mid;
+                if (box && box.right > leftEdge) hi = mid;
                 else lo = mid + 1;
             }
             var first = rect(item, lo);
             if (first && first.left >= width) return -1;
-            if (first && first.right > 0) return item.offset + lo;
+            if (first && first.right > leftEdge) return item.offset + lo;
         }
         return -1;
     }
