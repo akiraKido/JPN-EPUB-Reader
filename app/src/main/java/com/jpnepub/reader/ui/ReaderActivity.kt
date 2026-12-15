@@ -41,7 +41,6 @@ import com.jpnepub.reader.vrender.Page
 import com.jpnepub.reader.vrender.OuterPageViewport
 import com.jpnepub.reader.vrender.VerticalReadingPosition
 import com.jpnepub.reader.vrender.TEXT_PAGE_ANCHOR
-import com.jpnepub.reader.vrender.withTextPageAnchor
 import com.jpnepub.reader.manga.MangaView
 import com.jpnepub.reader.vrender.VerticalEpubView
 import kotlinx.coroutines.CancellationException
@@ -601,10 +600,7 @@ class ReaderActivity : AppCompatActivity() {
         pendingStartFromEnd = false
 
         lifecycleScope.launch {
-            val nodes = withContext(Dispatchers.Default) {
-                val source = prefetched?.nodes ?: extractChapter(b, index)
-                withTextPageAnchor(source, resume?.textBreak ?: -1)
-            }
+            val nodes = prefetched?.nodes ?: withContext(Dispatchers.Default) { extractChapter(b, index) }
             if (generation != chapterLoadGeneration || !useNativeVertical) return@launch
             nativeLoadedChapter = index
             val verticalPosition = resume?.offset?.takeIf { resume.mode == "vertical" && it >= 0 }
@@ -618,6 +614,7 @@ class ReaderActivity : AppCompatActivity() {
                 textOrientationClasses = b.textOrientationClasses,
                 readingPosition = verticalPosition,
                 initialPage = spreadStartPage,
+                textBreak = resume?.textBreak ?: -1,
             )
             if (!alignTextStart && resume != null && verticalPosition == null && resume.fraction > 0f) {
                 binding.verticalView.jumpToPage(Math.round(resume.fraction * (binding.verticalView.pageCount() - 1)))

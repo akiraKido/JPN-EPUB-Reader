@@ -105,6 +105,7 @@ class VerticalEpubView @JvmOverloads constructor(
 
     // --- 状態 ---
     private var content: List<ContentNode> = emptyList()
+    private var naturalContent: List<ContentNode>? = null
     private var pages: List<Page> = emptyList()
     private var anchorPages: Map<String, Int> = emptyMap()
     private var currentPage: Int = 0
@@ -219,8 +220,12 @@ class VerticalEpubView @JvmOverloads constructor(
         textOrientationClasses: Map<String, com.jpnepub.reader.epub.TextOrientation> = emptyMap(),
         readingPosition: VerticalReadingPosition? = null,
         initialPage: Int? = null,
+        textBreak: Int = -1,
     ) {
-        this.content = withNovelParagraphIndents(content)
+        val natural = withNovelParagraphIndents(content)
+        val forced = withTextPageAnchor(content, textBreak)
+        this.content = if (forced === content) natural else withNovelParagraphIndents(forced)
+        naturalContent = natural.takeIf { forced !== content }
         hasChapter = true
         pages = emptyList()
         spreadCompanion = null
@@ -402,7 +407,14 @@ class VerticalEpubView @JvmOverloads constructor(
             textOrientationClasses = textOrientationClasses,
         )
         val result = engine.layout(content)
-        pages = result.pages
+        // Render a naturally composed previous leaf if pinning the next leaf
+        // would otherwise leave a tiny fragment. Keep the original logical
+        // index so the pin and saved progress never drift with the overlap.
+        val beforePin = result.anchors[TEXT_PAGE_ANCHOR]?.minus(1)
+        val unpinned = naturalContent
+        pages = if (beforePin != null && unpinned != null) {
+            fillSparseAnchorPredecessor(result.pages, beforePin) { engine.layout(unpinned).pages }
+        } else result.pages
         laidOutSpine = requestedSpine.takeIf { spreadGeometry != null }
         spinePaint.shader = laidOutSpine?.let { spine ->
             val colors = if (darkMode) {
@@ -413,7 +425,7 @@ class VerticalEpubView @JvmOverloads constructor(
             LinearGradient(spine.left, 0f, spine.right, 0f, colors,
                 floatArrayOf(0f, .33f, .5f, .67f, 1f), Shader.TileMode.CLAMP)
         }
-        positionIndex = VerticalPositionIndex(pages)
+        positionIndex = VerticalPositionIndex(result.pages)
         anchorPages = result.anchors
         // 保留中の初期ジャンプを消化する (setChapter 経由で受け渡された anchorId or startFromEnd)
         val anchorIdSnapshot = pendingAnchorId
@@ -608,7 +620,15 @@ class VerticalEpubView @JvmOverloads constructor(
     }
 
     private fun drawGlyphCore(canvas: Canvas, g: PositionedGlyph, paint: Paint) {
-        if (g.sidewaysAdvance != null) {
+        if (g.text == "・" || g.text == "･") {
+            // Half-width/vertical shaping can shift the ink even when the
+            // glyph advance is centered. Align the ink in both axes.
+            paint.getTextBounds(g.text, 0, g.text.length, tmpInkBounds)
+            val fm = paint.fontMetrics
+            val inkX = (tmpInkBounds.left + tmpInkBounds.right - paint.measureText(g.text)) / 2f
+            val inkY = (tmpInkBounds.top + tmpInkBounds.bottom) / 2f
+            canvas.drawText(g.text, g.x - inkX, g.y + (fm.ascent + fm.descent) / 2f - inkY, paint)
+        } else if (g.sidewaysAdvance != null) {
             val savedFeatures = paint.fontFeatureSettings
             val savedAlign = paint.textAlign
             val checkpoint = canvas.save()
