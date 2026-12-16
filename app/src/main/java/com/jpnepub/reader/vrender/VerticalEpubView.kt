@@ -186,7 +186,6 @@ class VerticalEpubView @JvmOverloads constructor(
         this.lineHeightRatio = lineHeightRatio
         this.paddingH = paddingH
         this.paddingV = paddingV
-        this.darkMode = darkMode
         this.boldEnabled = bold
 
         // typeface / fakeBold を新しい bold 状態で再設定
@@ -195,6 +194,13 @@ class VerticalEpubView @JvmOverloads constructor(
         mainPaint.textSize = fontSizePx
         rubyPaint.textSize = fontSizePx * 0.5f
 
+        setDarkMode(darkMode)
+        relayout()
+        invalidate()
+    }
+
+    internal fun setDarkMode(darkMode: Boolean) {
+        this.darkMode = darkMode
         if (darkMode) {
             mainPaint.color = Color.parseColor("#E0E0E0")
             rubyPaint.color = Color.parseColor("#B0B0B0")
@@ -204,7 +210,7 @@ class VerticalEpubView @JvmOverloads constructor(
             rubyPaint.color = Color.parseColor("#4A4A4A")
             bgPaint.color = Color.parseColor("#F5F0E8")
         }
-        relayout()
+        updateSpinePalette()
         invalidate()
     }
 
@@ -416,15 +422,7 @@ class VerticalEpubView @JvmOverloads constructor(
             fillSparseAnchorPredecessor(result.pages, beforePin) { engine.layout(unpinned).pages }
         } else result.pages
         laidOutSpine = requestedSpine.takeIf { spreadGeometry != null }
-        spinePaint.shader = laidOutSpine?.let { spine ->
-            val colors = if (darkMode) {
-                intArrayOf(0x00000000, 0x0CFFFFFF, 0x62000000, 0x0CFFFFFF, 0x00000000)
-            } else {
-                intArrayOf(0x0038291D, 0x0C38291D, 0x3038291D, 0x0C38291D, 0x0038291D)
-            }
-            LinearGradient(spine.left, 0f, spine.right, 0f, colors,
-                floatArrayOf(0f, .33f, .5f, .67f, 1f), Shader.TileMode.CLAMP)
-        }
+        updateSpinePalette()
         positionIndex = VerticalPositionIndex(result.pages)
         anchorPages = result.anchors
         // 保留中の初期ジャンプを消化する (setChapter 経由で受け渡された anchorId or startFromEnd)
@@ -506,6 +504,18 @@ class VerticalEpubView @JvmOverloads constructor(
 
     internal fun drawBookSpineExtension(canvas: Canvas, top: Float, bottom: Float) {
         if (top < bottom && pages.isNotEmpty()) drawBookSpine(canvas, top, bottom)
+    }
+
+    private fun updateSpinePalette() {
+        spinePaint.shader = laidOutSpine?.let { spine ->
+            val colors = if (darkMode) {
+                intArrayOf(0x00000000, 0x0CFFFFFF, 0x62000000, 0x0CFFFFFF, 0x00000000)
+            } else {
+                intArrayOf(0x0038291D, 0x0C38291D, 0x3038291D, 0x0C38291D, 0x0038291D)
+            }
+            LinearGradient(spine.left, 0f, spine.right, 0f, colors,
+                floatArrayOf(0f, .33f, .5f, .67f, 1f), Shader.TileMode.CLAMP)
+        }
     }
 
     private fun drawBookSpine(canvas: Canvas, top: Float = 0f, bottom: Float = height.toFloat()) {

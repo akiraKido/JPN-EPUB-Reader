@@ -11,6 +11,45 @@
     android:orientation="vertical"
     android:padding="24dp">
 
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/appearance"
+        android:textSize="14sp" />
+
+    <RadioGroup
+        android:id="@+id/readerTheme"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:orientation="horizontal">
+
+        <RadioButton
+            android:id="@+id/readerThemeLight"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:text="@string/theme_light" />
+
+        <RadioButton
+            android:id="@+id/readerThemeDark"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:text="@string/theme_dark" />
+
+        <RadioButton
+            android:id="@+id/readerThemeSystem"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:text="@string/theme_system_short" />
+
+    </RadioGroup>
+
     <!-- Font size -->
     <TextView
         android:layout_width="wrap_content"

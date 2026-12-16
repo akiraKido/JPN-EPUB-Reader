@@ -48,9 +48,8 @@ function setupHorizontalPager(options) {
     var crease = document.createElement('div');
     crease.setAttribute('aria-hidden', 'true');
     crease.style.cssText = 'position:fixed;top:0;bottom:0;left:50%;width:24px;transform:translateX(-50%);pointer-events:none;z-index:5;display:none;';
-    crease.style.background = options.dark
-        ? 'linear-gradient(to right,transparent,rgba(0,0,0,.38),transparent)'
-        : 'linear-gradient(to right,transparent,rgba(56,41,29,.19),transparent)';
+    crease.style.background =
+        'linear-gradient(to right,transparent,var(--jpnepub-spine-shadow, rgba(56,41,29,.19)),transparent)';
     html.appendChild(crease);
 
     function configure() {

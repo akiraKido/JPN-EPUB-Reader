@@ -4,6 +4,11 @@
     <string name="bookshelf_empty">EPUBファイルを追加してください</string>
     <string name="open_file">ファイルを開く</string>
     <string name="settings">設定</string>
+    <string name="appearance">外観</string>
+    <string name="theme_light">ライト</string>
+    <string name="theme_dark">ダーク</string>
+    <string name="theme_system">システム設定に従う</string>
+    <string name="theme_system_short">システム</string>
     <string name="font_size">文字サイズ</string>
     <string name="writing_mode">縦書き / 横書き</string>
     <string name="vertical">縦書き</string>

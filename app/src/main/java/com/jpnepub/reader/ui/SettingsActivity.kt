@@ -42,7 +42,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         surface.addView(bar, LinearLayout.LayoutParams(fullWidth, dp(56)))
         val section = TextView(this).apply {
-            text = "外観"
+            setText(R.string.appearance)
             textSize = 17f
             setPadding(dp(24), dp(22), dp(24), dp(8))
         }
@@ -51,11 +51,11 @@ class SettingsActivity : AppCompatActivity() {
             orientation = RadioGroup.VERTICAL
             setPadding(dp(19), 0, dp(19), 0)
         }
-        val radios = listOf(ThemeMode.LIGHT to "ライト", ThemeMode.DARK to "ダーク",
-            ThemeMode.SYSTEM to "システム設定に従う").associate { (mode, label) ->
+        val radios = listOf(ThemeMode.LIGHT to R.string.theme_light, ThemeMode.DARK to R.string.theme_dark,
+            ThemeMode.SYSTEM to R.string.theme_system).associate { (mode, label) ->
             mode to RadioButton(this).apply {
                 id = View.generateViewId()
-                text = label
+                setText(label)
                 textSize = 16f
                 minHeight = dp(52)
                 setPadding(dp(5), 0, dp(8), 0)

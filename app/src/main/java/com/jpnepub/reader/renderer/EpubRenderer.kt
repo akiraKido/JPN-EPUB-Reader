@@ -125,7 +125,6 @@ img, svg, image, video {
 """ else ""
 
         val horizontalCss = if (forceHorizontal) HorizontalWritingCss.DEFAULTS else ""
-        val themeCss = if (keepPageLayout) "" else themeCss()
 
         val boldCss = if (config.bold) """
 body, body * {
@@ -136,7 +135,6 @@ body, body * {
         return """
 $verticalCss
 $horizontalCss
-$themeCss
 @font-face {
     font-family: 'JpnEpubFallback';
     src: local('Noto Sans CJK JP'),
@@ -154,27 +152,6 @@ $themeCss
     unicode-range: U+3000-9FFF, U+F900-FAFF, U+FE30-FE4F, U+20000-2FA1F;
 }
 $boldCss
-"""
-    }
-
-    private fun themeCss(): String {
-        val dark = config.darkMode
-        val foreground = config.textColor.takeIf { CSS_COLOR.matches(it) } ?: if (dark) "#E0E0E0" else "#1A1A1A"
-        val background = config.backgroundColor.takeIf { CSS_COLOR.matches(it) } ?: if (dark) "#1E1E1E" else "#F5F0E8"
-        if (!dark) return "html, body { color: $foreground; background-color: $background; }"
-        // Dark text theme, not a bitmap filter: photographs, covers and
-        // embedded SVG retain their colors.
-        return """
-html, body {
-    color-scheme: dark;
-    color: $foreground !important;
-    background-color: $background !important;
-}
-body :where(:not(svg, svg *, img, video, canvas, iframe)) {
-    color: inherit !important;
-    background-color: transparent !important;
-}
-body a[href] { color: #A8C7FA !important; }
 """
     }
 
@@ -270,6 +247,10 @@ body a[href] { color: #A8C7FA !important; }
     private fun injectCssAtEndOfHead(html: String, css: String, keepPageLayout: Boolean): String {
         val fixed = if (keepPageLayout) " data-fixed-page=\"true\"" else ""
         val styleTag = "<style id=\"jpnepub-font-fallback\"$fixed>\n$css\n</style>"
+            .let { fallback ->
+                if (keepPageLayout) fallback
+                else fallback + "\n<style id=\"jpnepub-reader-theme\">\n${themeCss(config)}\n</style>"
+            }
         return when {
             html.contains("</head>", ignoreCase = true) ->
                 html.replaceFirst("</head>", "$styleTag\n</head>", ignoreCase = true)
@@ -334,12 +315,34 @@ body a[href] { color: #A8C7FA !important; }
         }
     }
 
-    private companion object {
-        val CSS_COLOR = Regex("#[0-9a-fA-F]{6}")
-        val META_TAG = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
-        val HTML_ATTRIBUTE = Regex("""([\w:-]+)\s*=\s*(["'])(.*?)\2""")
-        val FIXED_WIDTH = Regex("""(?:^|[,;\s])width\s*=\s*[1-9]\d*(?:\.\d+)?(?=[,;\s]|$)""", RegexOption.IGNORE_CASE)
-        val FIXED_HEIGHT = Regex("""(?:^|[,;\s])height\s*=\s*[1-9]\d*(?:\.\d+)?(?=[,;\s]|$)""", RegexOption.IGNORE_CASE)
+    companion object {
+        internal fun themeCss(config: ReaderConfig): String {
+            val dark = config.darkMode
+            val foreground = config.textColor.takeIf { CSS_COLOR.matches(it) } ?: if (dark) "#E0E0E0" else "#1A1A1A"
+            val background = config.backgroundColor.takeIf { CSS_COLOR.matches(it) } ?: if (dark) "#1E1E1E" else "#F5F0E8"
+            if (!dark) return "html, body { color: $foreground; background-color: $background; --jpnepub-spine-shadow: rgba(56,41,29,.19); }"
+            // Dark text theme, not a bitmap filter: photographs, covers and
+            // embedded SVG retain their colors.
+            return """
+html, body {
+        color-scheme: dark;
+        --jpnepub-spine-shadow: rgba(0,0,0,.38);
+        color: $foreground !important;
+        background-color: $background !important;
+}
+body :where(:not(svg, svg *, img, video, canvas, iframe)) {
+        color: inherit !important;
+        background-color: transparent !important;
+}
+body a[href] { color: #A8C7FA !important; }
+"""
+        }
+
+        private val CSS_COLOR = Regex("#[0-9a-fA-F]{6}")
+        private val META_TAG = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
+        private val HTML_ATTRIBUTE = Regex("""([\w:-]+)\s*=\s*(["'])(.*?)\2""")
+        private val FIXED_WIDTH = Regex("""(?:^|[,;\s])width\s*=\s*[1-9]\d*(?:\.\d+)?(?=[,;\s]|$)""", RegexOption.IGNORE_CASE)
+        private val FIXED_HEIGHT = Regex("""(?:^|[,;\s])height\s*=\s*[1-9]\d*(?:\.\d+)?(?=[,;\s]|$)""", RegexOption.IGNORE_CASE)
     }
 
 }

@@ -91,6 +91,7 @@ class ReaderActivity : AppCompatActivity() {
     private var chapterLoadGeneration = 0
     private var positionPreviewActive = false
     private var closeReaderOptions: (() -> Unit)? = null
+    private var repaintReaderOptions: (() -> Unit)? = null
     private var lastSavedPosition: SavedReadingPosition? = null
     private val readingPositions by lazy {
         ReadingPositionStore(getSharedPreferences("reading_positions", MODE_PRIVATE))
@@ -170,7 +171,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun showActiveRenderer(waitForPage: Boolean = false) {
+    private fun updateReaderPalette() {
         // Paint the newly exposed inset area in the same color as the page.
         binding.root.setBackgroundResource(when {
             isMangaMode -> android.R.color.black
@@ -179,6 +180,31 @@ class ReaderActivity : AppCompatActivity() {
         })
         setLightBarBackground(!isMangaMode && !config.darkMode)
         updateHudColors()
+        binding.webView.setBackgroundColor(Color.parseColor(config.backgroundColor))
+    }
+
+    private fun syncReaderTheme() {
+        val dark = AppTheme.isDark(this)
+        if (config.darkMode == dark) return
+        config = config.copy(darkMode = dark).withDarkMode()
+        renderer = book?.let { EpubRenderer(it, config) }
+        binding.verticalView.setDarkMode(dark)
+        updateReaderPalette()
+        binding.root.invalidate() // redraw the portion of the book crease outside the pager
+        if (!useNativeVertical && !isMangaMode) updateWebTheme()
+        repaintReaderOptions?.invoke()
+    }
+
+    private fun updateWebTheme() {
+        val css = org.json.JSONObject.quote(EpubRenderer.themeCss(config))
+        binding.webView.evaluateJavascript(
+            "(function(){ var s=document.getElementById('jpnepub-reader-theme'); if(s) s.textContent=$css; })();",
+            null,
+        )
+    }
+
+    private fun showActiveRenderer(waitForPage: Boolean = false) {
+        updateReaderPalette()
         if (!useNativeVertical) {
             indexJob?.cancel()
             requestedKey = null
@@ -360,6 +386,7 @@ class ReaderActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (!useNativeVertical && !isMangaMode && book != null) {
+                    updateWebTheme()
                     view?.evaluateJavascript(pagerJs(), null)
                 }
             }
@@ -385,7 +412,7 @@ class ReaderActivity : AppCompatActivity() {
     function setup() {
         setupHorizontalPager({
             generation: $generation, resumeText: $resumeText, breakAt: $breakAt, fraction: $fraction,
-            fromEnd: $webStartFromEnd, coverW: $coverW, coverH: $coverH, dark: ${config.darkMode}
+            fromEnd: $webStartFromEnd, coverW: $coverW, coverH: $coverH
         });
     }
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', setup);
@@ -1085,22 +1112,26 @@ class ReaderActivity : AppCompatActivity() {
         positionPreviewActive = true
         interruptReadingPace()
 
-        val dark = config.darkMode
-        val text = Color.parseColor(if (dark) "#EDE7E3" else "#241A17")
-        val accent = Color.parseColor(if (dark) "#EAC0AA" else "#6B493E")
         fun px(dp: Int) = Math.round(dp * resources.displayMetrics.density)
         val panel = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor(if (dark) "#292625" else "#FFF8F3"))
             elevation = px(12).toFloat()
             isClickable = true
             isFocusable = true
             contentDescription = "読書設定"
         }
-        fun tintChildren(v: View) {
+        val themeButtons = mapOf(
+            R.id.readerThemeLight to ThemeMode.LIGHT,
+            R.id.readerThemeDark to ThemeMode.DARK,
+            R.id.readerThemeSystem to ThemeMode.SYSTEM,
+        )
+        fun tintChildren(v: View, dark: Boolean, text: Int, accent: Int) {
             if (v is TextView) v.setTextColor(text)
             if (v is android.widget.CompoundButton) {
-                v.buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+                v.buttonTintList = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(accent, text),
+                )
             }
             if (v is com.google.android.material.switchmaterial.SwitchMaterial) {
                 v.setUseMaterialThemeColors(false)
@@ -1113,21 +1144,10 @@ class ReaderActivity : AppCompatActivity() {
                     ),
                 )
             }
-            if (v is ViewGroup) for (i in 0 until v.childCount) tintChildren(v.getChildAt(i))
+            if (v is ViewGroup) for (i in 0 until v.childCount) tintChildren(v.getChildAt(i), dark, text, accent)
         }
-        tintChildren(prefs.root)
-        prefs.seekFontSize.thumbTintList = android.content.res.ColorStateList.valueOf(accent)
-        prefs.seekFontSize.progressTintList = android.content.res.ColorStateList.valueOf(accent)
         prefs.root.isScrollbarFadingEnabled = false
         prefs.root.isVerticalScrollBarEnabled = true
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            prefs.root.verticalScrollbarThumbDrawable = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.parseColor(if (dark) "#ACA19C" else "#7F7068"))
-                setSize(px(4), px(24))
-                cornerRadius = px(2).toFloat()
-            }
-        }
-
         val header = android.widget.LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(px(20), 0, px(8), 0)
@@ -1135,17 +1155,43 @@ class ReaderActivity : AppCompatActivity() {
         val title = TextView(this).apply {
             this.text = "読書設定"
             textSize = 19f
-            setTextColor(text)
         }
         header.addView(title, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
         val close = android.widget.Button(this, null, android.R.attr.borderlessButtonStyle).apply {
             this.text = "閉じる"
-            setTextColor(accent)
             setOnClickListener { closeReaderOptions?.invoke() }
         }
         header.addView(close, android.widget.LinearLayout.LayoutParams(-2, px(48)))
         panel.addView(header, android.widget.LinearLayout.LayoutParams(-1, px(52)))
         panel.addView(prefs.root, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
+
+        fun paintOptions() {
+            val dark = config.darkMode
+            val text = Color.parseColor(if (dark) "#EDE7E3" else "#241A17")
+            val accent = Color.parseColor(if (dark) "#EAC0AA" else "#6B493E")
+            panel.setBackgroundColor(Color.parseColor(if (dark) "#292625" else "#FFF8F3"))
+            title.setTextColor(text)
+            close.setTextColor(accent)
+            tintChildren(prefs.root, dark, text, accent)
+            prefs.seekFontSize.thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+            prefs.seekFontSize.progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                prefs.root.verticalScrollbarThumbDrawable = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.parseColor(if (dark) "#ACA19C" else "#7F7068"))
+                    setSize(px(4), px(24))
+                    cornerRadius = px(2).toFloat()
+                }
+            }
+        }
+        repaintReaderOptions = { paintOptions() }
+        paintOptions()
+        prefs.readerTheme.check(themeButtons.entries.first { it.value == AppTheme.mode(this) }.key)
+        prefs.readerTheme.setOnCheckedChangeListener { _, id ->
+            themeButtons[id]?.let {
+                AppTheme.save(this, it)
+                syncReaderTheme()
+            }
+        }
 
         val webReflow = Runnable {
             if (!useNativeVertical && !isMangaMode && book != null) {
@@ -1237,6 +1283,7 @@ class ReaderActivity : AppCompatActivity() {
             applyChoices()
             binding.root.removeOnLayoutChangeListener(layoutListener)
             binding.root.removeView(panel)
+            repaintReaderOptions = null
             back.remove()
             closeReaderOptions = null
             positionPreviewActive = false
@@ -1259,6 +1306,7 @@ class ReaderActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         readerResumed = true
+        syncReaderTheme()
         recordVisibleReadingPage()
     }
 
