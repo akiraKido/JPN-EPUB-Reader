@@ -56,6 +56,22 @@ class VerticalJustificationTest {
             .forEach { (old, new) -> assertEquals(delta, new.y - old.y, .01f) }
     }
 
+    @Test fun aLongWrappedColumnReachesBottomEvenWhenSeveralCellsAreFree() {
+        val beforeRuby = "読書中の行末に空きがあれば字間を調整するのだ"
+        assertEquals(22, beforeRuby.length)
+        val nodes = arrayOf(ContentNode.TextRun(beforeRuby),
+            ContentNode.Ruby("東京都写真美術館", "とうきょうとしゃしんびじゅつかん"))
+        val plain = columns(layout(*nodes, rows = 27, justifyColumns = false))
+        val justified = columns(layout(*nodes, rows = 27))
+        val lastBaseline = height(27) - body.descent()
+        assertEquals(22, plain.first().size)
+        assertTrue(lastBaseline - plain.first().last().y > 4 * body.textSize)
+        assertEquals(lastBaseline, justified.first().last().y, .02f)
+        assertEquals(plain.first().first().y, justified.first().first().y, .01f)
+        assertEquals(plain.map { col -> col.map { it.text } }, justified.map { col -> col.map { it.text } })
+        assertEquals(plain[1].map { it.y }, justified[1].map { it.y }) // paragraph end
+    }
+
     @Test fun aShortLineBeforeALongAtomicUnitRemainsRagged() {
         val lines = columns(layout(ContentNode.TextRun("一二三"),
             ContentNode.Ruby("春夏秋冬朝晩", "はるなつあきふゆあさばん"), rows = 8))

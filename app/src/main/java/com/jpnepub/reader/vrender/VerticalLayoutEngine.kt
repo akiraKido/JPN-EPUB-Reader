@@ -176,7 +176,7 @@ class VerticalLayoutEngine(
         fun justifyWrappedColumn() {
             if (clusters.size < 3) return
             val slack = bottomEdge - clusters.maxOf { it.bottom }
-            if (slack <= 0.001f || slack > (bottomEdge - topEdge) * 0.18f) return
+            if (slack <= 0.001f || slack > (bottomEdge - topEdge) * 0.24f) return
 
             // Do not open a gap next to indentation/space or inside a 禁則 pair.
             fun canExpand(i: Int): Boolean {
@@ -187,10 +187,12 @@ class VerticalLayoutEngine(
             }
             val gaps = (1 until clusters.size).count(::canExpand)
             if (gaps == 0) return
-            // A very early wrap (e.g. before a long English word) is better left
-            // ragged than stretched until the spacing looks unnatural.
+            // A normal prose column can distribute several cells of slack when
+            // a ruby group is carried to the next column. With only a handful of
+            // expandable gaps, retain the tighter limit so short columns stay natural.
             val extra = slack / gaps
-            if (extra > fontSize * 0.14f) return
+            val maxExtra = fontSize * if (gaps >= 12) 0.32f else 0.14f
+            if (extra > maxExtra) return
 
             var glyph = currentGlyphs.size - clusters.sumOf { it.glyphCount }
             var image = currentImages.size - clusters.sumOf { it.imageCount }
