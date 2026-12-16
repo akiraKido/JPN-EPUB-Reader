@@ -43,6 +43,25 @@ class VerticalSidewaysTest {
         assertEquals("そら", glyphs.filter { it.isRuby }.joinToString("") { it.text })
     }
 
+    @Test fun loneLatinLettersStayUprightWithoutChangingWords() {
+        val glyphs = layout(listOf(
+            ContentNode.TextRun("ジョン・H・ワトソン、A、é、H2、NASA、I am"),
+        ), height = 640, width = 640)
+        for (letter in listOf("Ｈ", "Ａ", "é")) {
+            val glyph = glyphs.single { it.text == letter }
+            assertTrue(!glyph.rotated && glyph.sidewaysAdvance == null)
+        }
+        assertEquals(listOf("H2", "NASA", "I am"),
+            glyphs.filter { it.sidewaysAdvance != null }.map { it.text })
+    }
+
+    @Test fun aBookCanExplicitlyRequestSidewaysForAnInitial() {
+        val glyphs = layout(listOf(ContentNode.TextRun("H", "sideways")),
+            orientation = mapOf("sideways" to TextOrientation.SIDEWAYS))
+        assertEquals("H", glyphs.single().text)
+        assertTrue(glyphs.single().rotated && glyphs.single().sidewaysAdvance != null)
+    }
+
     @Test fun explicitUprightAndIsolatedNumeralsRetainExistingBehavior() {
         val glyphs = layout(listOf(ContentNode.TextRun("ABC", "upright"), ContentNode.TextRun("2026年ＡＢＣ")),
             orientation = mapOf("upright" to TextOrientation.UPRIGHT))

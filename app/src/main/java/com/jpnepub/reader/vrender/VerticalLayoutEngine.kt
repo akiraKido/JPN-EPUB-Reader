@@ -17,7 +17,7 @@ import java.util.Locale
  *  - 各文字を em-box (fontSize × fontSize) の中央に配置する
  *  - カラム(縦1列) は右端から左へ進める
  *  - 1カラム内では上から下へ1文字ずつ配置
- *  - Latin/ASCII は 90度時計回りに回転 (縦中横は未対応。v1では単純回転)
+ *  - 単独の欧文文字は正立、欧文の語や句は 90 度時計回りに回転
  *  - ルビは基字の右側に小さく配置
  *  - 画像は現在カラム位置から左に画像幅分を確保してインライン配置
  *  - <p> の冒頭は1字分字下げ
@@ -1032,11 +1032,23 @@ class VerticalLayoutEngine(
         if (orientation == TextOrientation.UPRIGHT) return start
         val end = candidateEnd(text, start)
         var i = start
+        var hasLatin = false
+        var lettersAndDigits = 0
         while (i < end) {
             val cp = text.codePointAt(i)
-            if (isSidewaysLatin(cp) || cp in 0x30..0x39 && orientation == TextOrientation.SIDEWAYS) return end
+            when {
+                isSidewaysLatin(cp) -> {
+                    hasLatin = true
+                    lettersAndDigits++
+                }
+                cp in 0x30..0x39 -> lettersAndDigits++
+            }
+            if (orientation == TextOrientation.SIDEWAYS && lettersAndDigits > 0) return end
+            if (hasLatin && lettersAndDigits >= 2) return end
             i += Character.charCount(cp)
         }
+        // In mixed vertical text, separators and punctuation don't turn a
+        // single Latin letter (e.g. the H in ジョン・H・ワトソン) sideways.
         return start
     }
 
@@ -1044,7 +1056,9 @@ class VerticalLayoutEngine(
         // 単字として配置する既存の和文約物処理は変更しない。
         if (textOrientation(cssClass) != TextOrientation.DEFAULT) return false
         val code = ch.code
-        // ASCII (スペースは回転不要)
+        // Latin words are rotated as runs; a letter reaching this branch is upright.
+        if (isSidewaysLatin(code)) return false
+        // ASCII 記号 (スペースは回転不要)
         if (code in 0x21..0x7E) return true
         // 半角記号・半角カナ
         if (code in 0xFF61..0xFFDC) return true
