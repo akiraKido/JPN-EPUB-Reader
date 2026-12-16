@@ -149,6 +149,94 @@ class ReadingProgressHudTest {
         }
     }
 
+    @Test fun textSizeKeepsTheSameFirstCharacterUntilTheBookIsReopened() {
+        checkFontAnchor(vertical = true)
+    }
+
+    @Test fun horizontalTextSizeKeepsTheSameFirstCharacterUntilTheBookIsReopened() {
+        checkFontAnchor(vertical = false)
+    }
+
+    private fun checkFontAnchor(vertical: Boolean) {
+        val runner = InstrumentationRegistry.getInstrumentation()
+        val context = runner.targetContext
+        val original = ReaderConfig.load(context)
+        val book = makeBook(context.cacheDir)
+        val uri = Uri.fromFile(book)
+        val positions = ReadingPositionStore(context.getSharedPreferences("reading_positions", 0))
+        fun waitForDrawnPosition(offset: Int) {
+            repeat(120) {
+                if (positions.read(uri)?.textOffset == offset) return
+                SystemClock.sleep(50)
+            }
+            throw AssertionError("Reader did not commit drawn position $offset: ${positions.read(uri)}")
+        }
+        fun open() = runner.startActivitySync(Intent(context, ReaderActivity::class.java)
+            .setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as ReaderActivity
+        fun waitForOffset(activity: ReaderActivity, check: (Int) -> Boolean): Int {
+            var offset = -1
+            repeat(120) {
+                if (vertical) {
+                    runner.runOnMainSync {
+                        offset = activity.findViewById<VerticalEpubView>(R.id.verticalView).firstTextOffset() ?: -1
+                    }
+                } else {
+                    val result = java.util.concurrent.CompletableFuture<String>()
+                    runner.runOnMainSync {
+                        activity.findViewById<WebView>(R.id.webView).evaluateJavascript(
+                            "window.JpnEpubPager ? window.JpnEpubPager.first : -1",
+                        ) { result.complete(it) }
+                    }
+                    offset = result.get(5, java.util.concurrent.TimeUnit.SECONDS).toIntOrNull() ?: -1
+                }
+                if (check(offset)) return offset
+                SystemClock.sleep(50)
+            }
+            throw AssertionError("Unexpected first character: $offset (vertical=$vertical)")
+        }
+        fun forward(activity: ReaderActivity) = runner.runOnMainSync {
+            activity.findViewById<PageTurnLayout>(R.id.pager).onPageTap?.invoke(if (vertical) .1f else .9f)
+        }
+        var activity: ReaderActivity? = null
+        try {
+            ReaderConfig.save(context, original.copy(fontSizePx = 20, verticalWriting = vertical, animateTurns = false))
+            val reader = open().also { activity = it }
+            waitForOffset(reader) { it == 0 }
+            SystemClock.sleep(300)
+            forward(reader)
+            val start = waitForOffset(reader) { it > 0 }
+            waitForDrawnPosition(start)
+            runner.runOnMainSync { reader.findViewById<View>(R.id.btnSettings).performClick() }
+            fun resize(key: Int, increment: Int, expected: Int) {
+                runner.runOnMainSync {
+                    val seek = reader.findViewById<android.widget.SeekBar>(R.id.seekFontSize)
+                    seek.keyProgressIncrement = increment
+                    seek.onKeyDown(key, android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
+                    assertEquals(expected, seek.progress)
+                }
+                SystemClock.sleep(800)
+                assertEquals(expected, ReaderConfig.load(context).fontSizePx)
+                waitForOffset(reader) { it == start }
+            }
+            resize(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 9, 29)
+            resize(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 2, 27)
+            runner.runOnMainSync { reader.onBackPressedDispatcher.onBackPressed(); reader.finish() }
+            runner.waitForIdleSync()
+            val reopened = open().also { activity = it }
+            val natural = waitForOffset(reopened) { it >= 0 }
+            assertTrue("Reopened start $natural must precede the temporary anchor $start", natural < start)
+            waitForDrawnPosition(natural)
+            forward(reopened)
+            val next = waitForOffset(reopened) { it > natural }
+            assertTrue("Reopened page [$natural, $next) must contain $start", next > start)
+        } finally {
+            runner.runOnMainSync { activity?.finish() }
+            runner.waitForIdleSync()
+            ReaderConfig.save(context, original)
+            book.delete()
+        }
+    }
+
     private fun makeBook(directory: File): File {
         val temp = File.createTempFile("progress-hud", ".epub", directory)
         val prose = "雨が静かに降る夜、窓を開けると遠くに街の明かりが見えた。".repeat(27)

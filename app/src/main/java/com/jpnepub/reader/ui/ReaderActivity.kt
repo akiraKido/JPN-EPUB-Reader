@@ -82,6 +82,8 @@ class ReaderActivity : AppCompatActivity() {
     }
     private var webVisualRequest = 0L
     private var currentTextBreak = -1
+    private var fontPinIsTemporary = false
+    private var webFontReflowRequest = 0
     private val textAnchorScript by lazy {
         listOf("text-page-anchor.js", "horizontal-pager.js").joinToString("\n") { name ->
             assets.open(name).bufferedReader().use { it.readText() }
@@ -733,6 +735,13 @@ class ReaderActivity : AppCompatActivity() {
         if (positionPreviewActive) return
         val uri = intent.data ?: return
         val position = currentReadingPosition() ?: return
+        persistReadingPosition(uri, position)
+    }
+
+    private fun persistReadingPosition(uri: Uri, visible: SavedReadingPosition) {
+        // A font adjustment can introduce a forced leaf in this session.
+        // Restore the reading location, not that artificial boundary.
+        val position = if (fontPinIsTemporary) visible.copy(textBreak = -1) else visible
         if (position != lastSavedPosition) {
             readingPositions.write(uri, position)
             lastSavedPosition = position
@@ -1080,12 +1089,13 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun previewNativeFont(sizeSp: Int) {
+    private fun previewNativeFont(sizeSp: Int, pinTextStart: Int? = null) {
         val pixels = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP, sizeSp.toFloat(), resources.displayMetrics
         )
         binding.verticalView.setStyle(
             fontSizePx = pixels, darkMode = config.darkMode, bold = config.bold,
+            pinTextStart = pinTextStart,
         )
     }
 
@@ -1193,12 +1203,29 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
 
-        val webReflow = Runnable {
-            if (!useNativeVertical && !isMangaMode && book != null) {
-                renderer = book?.let { EpubRenderer(it, config) }
-                loadChapter(currentChapter, resume = originalPosition)
+        fun reloadWeb(position: SavedReadingPosition?) {
+            renderer = book?.let { EpubRenderer(it, config) }
+            loadChapter(currentChapter, resume = position)
+        }
+
+        fun reflowWebFont(aligned: SavedReadingPosition) {
+            val request = ++webFontReflowRequest
+            val generation = chapterLoadGeneration
+            currentTextBreak = aligned.textOffset
+            binding.webView.evaluateJavascript(
+                "Boolean(window.JpnEpubPager && window.JpnEpubPager.reflowFontAt && " +
+                    "window.JpnEpubPager.reflowFontAt(${aligned.textOffset}))",
+            ) { handled ->
+                // An older document may already have a pin at a different
+                // location. Reload clean markup instead of stacking splits.
+                if (handled != "true" && request == webFontReflowRequest &&
+                    generation == chapterLoadGeneration && !useNativeVertical && !isFinishing && !isDestroyed) {
+                    reloadWeb(aligned)
+                }
             }
         }
+
+        var changedFontInPanel = false
         fun applyChoices() {
             val previous = config
             config = config.copy(
@@ -1219,28 +1246,39 @@ class ReaderActivity : AppCompatActivity() {
 
             val wasVertical = useNativeVertical
             useNativeVertical = book?.isVertical == true && config.verticalWriting
-            binding.root.removeCallbacks(webReflow)
-            // Keep the dormant renderer's font current too, so toggling back
-            // restores the same passage with the latest size.
-            previewNativeFont(config.fontSizePx)
+            val sizeChanged = previous.fontSizePx != config.fontSizePx
+            val aligned = originalPosition?.takeIf { it.textOffset >= 0 }?.let {
+                it.copy(textBreak = it.textOffset)
+            }
+            if (sizeChanged && aligned != null && !changedFontInPanel) {
+                changedFontInPanel = true
+                fontPinIsTemporary = true
+                // Also cover leaving the app before the WebView reports its
+                // first reflow, while preview saves are still suppressed.
+                intent.data?.let { persistReadingPosition(it, aligned) }
+            }
+            val nativePin = if (wasVertical && useNativeVertical && changedFontInPanel)
+                aligned?.textOffset else null
+            if (nativePin != null) currentTextBreak = nativePin
+            previewNativeFont(config.fontSizePx, nativePin)
+            if (nativePin != null) {
+                val uri = intent.data
+                val position = currentReadingPosition()
+                if (uri != null && position?.textOffset == nativePin) persistReadingPosition(uri, position)
+            }
             binding.webView.settings.textZoom = Math.round(100f * config.fontSizePx / 18)
             if (wasVertical != useNativeVertical) {
                 renderer = book?.let { EpubRenderer(it, config) }
                 showActiveRenderer(waitForPage = true)
-                val aligned = originalPosition?.takeIf { it.textOffset >= 0 }
-                loadChapter(
-                    currentChapter,
-                    resume = aligned?.copy(textBreak = aligned.textOffset) ?: originalPosition,
-                    alignTextStart = aligned != null,
-                )
+                loadChapter(currentChapter, resume = aligned ?: originalPosition, alignTextStart = aligned != null)
             } else if (useNativeVertical) {
-                originalVerticalPosition?.let { binding.verticalView.restoreReadingPosition(it) }
+                if (nativePin == null) originalVerticalPosition?.let { binding.verticalView.restoreReadingPosition(it) }
             } else if (previous.bold != config.bold || previous.verticalWriting != config.verticalWriting) {
-                webReflow.run()
+                reloadWeb(if (changedFontInPanel) aligned ?: originalPosition else originalPosition)
+            } else if (sizeChanged && aligned != null) {
+                reflowWebFont(aligned)
             } else {
-                // The visible WebView zoom already changed; coalesce measuring
-                // a new page count during fast slider movement.
-                binding.root.postDelayed(webReflow, 220L)
+                reloadWeb(originalPosition)
             }
         }
 

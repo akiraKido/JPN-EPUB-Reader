@@ -105,6 +105,8 @@ class VerticalEpubView @JvmOverloads constructor(
 
     // --- 状態 ---
     private var content: List<ContentNode> = emptyList()
+    private var rawChapterContent: List<ContentNode> = emptyList()
+    private var activeTextBreak = -1
     private var naturalContent: List<ContentNode>? = null
     private var pages: List<Page> = emptyList()
     private var anchorPages: Map<String, Int> = emptyMap()
@@ -181,6 +183,7 @@ class VerticalEpubView @JvmOverloads constructor(
         paddingH: Int = 48,
         paddingV: Int = 48,
         bold: Boolean = false,
+        pinTextStart: Int? = null,
     ) {
         this.fontSizePx = fontSizePx
         this.lineHeightRatio = lineHeightRatio
@@ -195,6 +198,10 @@ class VerticalEpubView @JvmOverloads constructor(
         rubyPaint.textSize = fontSizePx * 0.5f
 
         setDarkMode(darkMode)
+        if (hasChapter && pinTextStart != null) {
+            if (activeTextBreak != pinTextStart) composeChapterContent(pinTextStart)
+            if (naturalContent != null) pendingAnchorId = TEXT_PAGE_ANCHOR
+        }
         relayout()
         invalidate()
     }
@@ -228,10 +235,8 @@ class VerticalEpubView @JvmOverloads constructor(
         initialPage: Int? = null,
         textBreak: Int = -1,
     ) {
-        val natural = withNovelParagraphIndents(content)
-        val forced = withTextPageAnchor(content, textBreak)
-        this.content = if (forced === content) natural else withNovelParagraphIndents(forced)
-        naturalContent = natural.takeIf { forced !== content }
+        rawChapterContent = content
+        composeChapterContent(textBreak)
         hasChapter = true
         pages = emptyList()
         spreadCompanion = null
@@ -249,6 +254,14 @@ class VerticalEpubView @JvmOverloads constructor(
         currentPage = 0
         relayout()
         invalidate()
+    }
+
+    private fun composeChapterContent(textBreak: Int) {
+        activeTextBreak = textBreak
+        val raw = rawChapterContent
+        val forced = withTextPageAnchor(raw, textBreak)
+        content = withNovelParagraphIndents(forced)
+        naturalContent = if (forced === raw) null else withNovelParagraphIndents(raw)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -431,6 +444,7 @@ class VerticalEpubView @JvmOverloads constructor(
             val p = lookupAnchorPage(anchorIdSnapshot)
             if (p != null) {
                 currentPage = p.coerceIn(0, pages.size - 1)
+                positionOverride = null
                 pendingAnchorId = null
                 pendingStartFromEndInternal = false
             } else {

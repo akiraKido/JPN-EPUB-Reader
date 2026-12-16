@@ -34,9 +34,10 @@ function setupHorizontalPager(options) {
     important(body, 'direction', 'ltr');
     important(body, 'column-fill', 'auto');
     var anchors = makeTextAnchors(body);
-    var split = options.breakAt > 0 ? anchors.breakBefore(options.breakAt) : null;
+    var breakAt = options.breakAt;
+    var split = breakAt > 0 ? anchors.breakBefore(breakAt) : null;
     if (split) anchors = makeTextAnchors(body);
-    var forced = Boolean(split && (options.resumeText < 0 || options.resumeText >= options.breakAt));
+    var forced = Boolean(split && (options.resumeText < 0 || options.resumeText >= breakAt));
 
     // Extend the scroll range by the trailing padding, without generating a
     // flow column. Range measurement below excludes this invisible track.
@@ -117,29 +118,50 @@ function setupHorizontalPager(options) {
         var total = totalPages();
         var initial = options.fromEnd ? total - 1 : columnAt(options.resumeText, total,
             Math.max(0, Math.min(total - 1, Math.round((total - 1) * options.fraction))));
+        var fontFrame = 0;
         var pager = {
             p: initial, n: total, first: -1,
             switchBoundary: function(toPinned) {
                 setForced(toPinned);
                 this.n = totalPages();
-                this.p = columnAt(toPinned ? options.breakAt : options.breakAt - 1, this.n,
+                this.p = columnAt(toPinned ? breakAt : breakAt - 1, this.n,
                     Math.max(0, Math.min(this.n - 1, this.p + (toPinned ? leaves : -leaves))));
                 this.go();
             },
             next: function() {
-                if (split && !forced && this.p + leaves > columnAt(options.breakAt - 1, this.n, this.n - 1)) {
+                if (split && !forced && this.p + leaves > columnAt(breakAt - 1, this.n, this.n - 1)) {
                     this.switchBoundary(true);
                 } else if (this.p < this.n - 1) {
                     this.p = Math.min(this.n - 1, this.p + leaves); this.go();
                 } else JpnEpubBridge.nextChapter();
             },
             prev: function() {
-                var pinned = split && forced ? columnAt(options.breakAt, this.n, -1) : -1;
+                var pinned = split && forced ? columnAt(breakAt, this.n, -1) : -1;
                 if (pinned >= 0 && this.p >= pinned && this.p - leaves < pinned && this.p > 0) {
                     this.switchBoundary(false);
                 } else if (this.p > 0) {
                     this.p = Math.max(0, this.p - leaves); this.go();
                 } else JpnEpubBridge.prevChapter();
+            },
+            reflowFontAt: function(offset) {
+                if (split && breakAt !== offset) return false;
+                if (!split && offset > 0) {
+                    split = anchors.breakBefore(offset);
+                    if (!split) return false;
+                    breakAt = offset;
+                    anchors = makeTextAnchors(body);
+                }
+                setForced(Boolean(split));
+                var self = this;
+                cancelAnimationFrame(fontFrame);
+                fontFrame = requestAnimationFrame(function() {
+                    // Android WebView applies its text zoom before this frame.
+                    configure();
+                    self.n = totalPages();
+                    self.p = columnAt(offset, self.n, 0);
+                    self.go();
+                });
+                return true;
             },
             go: function() {
                 scroller.scrollLeft = this.p * pitch;
