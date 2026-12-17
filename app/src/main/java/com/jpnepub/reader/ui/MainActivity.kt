@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.core.view.WindowCompat
+import androidx.core.content.IntentCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.jpnepub.reader.databinding.ActivityMainBinding
 import com.jpnepub.reader.R
@@ -19,6 +20,10 @@ import com.jpnepub.reader.epub.EpubParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.security.DigestInputStream
+import java.security.MessageDigest
 
 class MainActivity : AppCompatActivity() {
 
@@ -75,6 +80,7 @@ class MainActivity : AppCompatActivity() {
             adapter.updatePalette(palette)
         }
         applyBookshelfPalette()
+        refreshBookshelf()
     }
 
     private fun applyBookshelfPalette() = with(binding) {
@@ -112,14 +118,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIntent(intent: Intent) {
-        if (intent.action == Intent.ACTION_VIEW) {
-            intent.data?.let { uri ->
-                launchReader(uri)
-            }
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+            else -> null
         }
+        uri?.let { openEpub(it, shared = true) }
     }
 
-    private fun openEpub(uri: Uri) {
+    private fun openEpub(uri: Uri, shared: Boolean = false) {
         val existing = bookList.firstOrNull { it.uri == uri }
         if (existing != null) {
             launchReader(existing.uri)
@@ -128,20 +136,23 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                // ACTION_OPEN_DOCUMENT grants a URI that can survive app restarts.
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                val book = withContext(Dispatchers.IO) {
-                    EpubParser(this@MainActivity).parse(uri)
+                val entry = withContext(Dispatchers.IO) {
+                    if (shared) {
+                        importSharedEpub(uri)
+                    } else {
+                        // ACTION_OPEN_DOCUMENT grants a URI that can survive app restarts.
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val book = EpubParser(this@MainActivity).parse(uri)
+                        BookEntry(book.title, book.author, uri)
+                    }
                 }
 
-                val entry = BookEntry(book.title, book.author, uri)
-                if (bookList.none { it.uri == uri }) {
-                    bookList.add(entry)
-                    bookshelf.write(bookList)
-                    adapter.notifyItemInserted(bookList.lastIndex)
-                }
-                updateEmptyState()
-                launchReader(uri)
+                // Intent dispatch can create a second bookshelf activity. Merge the latest list
+                // instead of replacing it with the snapshot from onCreate.
+                val latest = bookshelf.read()
+                if (latest.none { it.uri == entry.uri }) bookshelf.write(latest + entry)
+                refreshBookshelf()
+                launchReader(entry.uri)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 Toast.makeText(
@@ -153,10 +164,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun importSharedEpub(source: Uri): BookEntry {
+        // Shared content URIs often lose permission once the sending activity is gone.
+        val directory = File(noBackupFilesDir, "shared-epubs")
+        if (!directory.mkdirs() && !directory.isDirectory) throw IOException("Cannot create EPUB library")
+        val temporary = File.createTempFile("import-", ".epub", directory)
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val input = contentResolver.openInputStream(source) ?: throw IOException("Cannot open EPUB file")
+            DigestInputStream(input, digest).use { stream ->
+                temporary.outputStream().use { stream.copyTo(it) }
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val stored = File(directory, "$hash.epub")
+            val storedUri = Uri.fromFile(stored)
+            if (stored.isFile) bookshelf.read().firstOrNull { it.uri == storedUri }?.let { return it }
+            val book = EpubParser(this).parse(temporary)
+            if (!stored.isFile && !temporary.renameTo(stored)) throw IOException("Cannot save EPUB")
+            return BookEntry(book.title, book.author, storedUri)
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun refreshBookshelf() {
+        val latest = bookshelf.read()
+        if (bookList != latest) {
+            bookList.clear()
+            bookList.addAll(latest)
+            adapter.notifyDataSetChanged()
+        }
+        updateEmptyState()
+    }
+
     private fun launchReader(uri: Uri) {
         val intent = Intent(this, ReaderActivity::class.java).apply {
             data = uri
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (uri.scheme == "content") addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(intent)
     }

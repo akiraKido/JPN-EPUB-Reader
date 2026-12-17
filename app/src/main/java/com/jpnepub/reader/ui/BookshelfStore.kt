@@ -5,7 +5,7 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** App-private book metadata. File access is retained separately by Android's document provider. */
+/** App-private book metadata. File access is retained via a document grant or an app-private copy. */
 internal class BookshelfStore(private val prefs: SharedPreferences) {
     fun read(): List<MainActivity.BookEntry> {
         val array = try {
