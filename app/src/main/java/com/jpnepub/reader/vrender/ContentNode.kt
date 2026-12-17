@@ -7,6 +7,8 @@ package com.jpnepub.reader.vrender
  * VerticalLayoutEngine はこのリストを受け取って各文字の物理ピクセル位置を
  * 事前計算し、VerticalEpubView が Canvas に描画する。
  */
+data class EpubLink(val source: String, val href: String)
+
 sealed class ContentNode {
     /**
      * 通常の地の文。連続した文字列。
@@ -19,10 +21,10 @@ sealed class ContentNode {
      * VerticalLayoutEngine はこの class を見て、コードポイント単位の回転可否を
      * 決定する。
      */
-    data class TextRun(val text: String, val cssClass: String = "") : ContentNode()
+    data class TextRun(val text: String, val cssClass: String = "", val link: EpubLink? = null) : ContentNode()
 
     /** ルビ: base の文字列に対し、ruby の文字列を振る。 */
-    data class Ruby(val base: String, val ruby: String) : ContentNode()
+    data class Ruby(val base: String, val ruby: String, val link: EpubLink? = null) : ContentNode()
 
     /**
      * 画像。chapterDir基準で解決済みの絶対パス。resources から引ける前提。
@@ -68,7 +70,7 @@ sealed class ContentNode {
 
     /** 見出し内の構成要素 (文字列 / 外字画像)。 */
     sealed class HeadingPart {
-        data class Text(val text: String, val reading: String = "") : HeadingPart()
+        data class Text(val text: String, val reading: String = "", val link: EpubLink? = null) : HeadingPart()
         data class Image(val src: String) : HeadingPart()
     }
 

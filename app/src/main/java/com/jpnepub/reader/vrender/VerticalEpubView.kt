@@ -511,6 +511,32 @@ class VerticalEpubView @JvmOverloads constructor(
         }
     }
 
+    /** Hit test in the same leaf coordinate system used to draw the glyphs. */
+    internal fun linkAt(x: Float, y: Float): EpubLink? {
+        val right = pages.getOrNull(currentPage) ?: return null
+        fun hit(page: Page, px: Float, py: Float): EpubLink? =
+            page.glyphs.firstOrNull { glyph ->
+                if (glyph.link == null) return@firstOrNull false
+                val paint = if (glyph.isRuby) rubyPaint else mainPaint
+                val size = paint.textSize * glyph.sizeScale
+                val top = if (glyph.sidewaysAdvance != null) glyph.y else glyph.y - size * .9f
+                val bottom = if (glyph.sidewaysAdvance != null) top + glyph.sidewaysAdvance else glyph.y + size * .25f
+                kotlin.math.abs(px - glyph.x) <= size * .5f && py >= top && py <= bottom
+            }?.link
+        val geometry = spreadGeometry ?: return hit(right, x, y)
+        val key = laidOutKey ?: return null
+        val left = pages.getOrNull(currentPage + 1) ?: spreadCompanion
+        for ((page, target) in listOf(right to geometry.right, left to geometry.left)) {
+            if (page == null) continue
+            val px = (x - target.x) / target.scale
+            val py = (y - target.y) / target.scale
+            if (px >= 0f && px < key.width && py >= 0f && py < key.height) {
+                return hit(page, px, py)
+            }
+        }
+        return null
+    }
+
     private fun drawPage(canvas: Canvas, page: Page) {
         for (img in page.images) drawImage(canvas, img)
         for (g in page.glyphs) drawGlyph(canvas, g)
@@ -623,6 +649,8 @@ class VerticalEpubView @JvmOverloads constructor(
         // 見出し用の一時的サイズ・太字切替。復元を忘れるとページ全体に波及するので
         // try/finally で必ず戻す。
         val savedSize = paint.textSize
+        val savedColor = paint.color
+        if (g.link != null) paint.color = if (darkMode) 0xFFA8C7FA.toInt() else 0xFF1C50A5.toInt()
         val savedFakeBold = paint.isFakeBoldText
         var paintMutated = false
         if (g.sizeScale != 1.0f) {
@@ -636,6 +664,7 @@ class VerticalEpubView @JvmOverloads constructor(
         try {
             drawGlyphCore(canvas, g, paint)
         } finally {
+            if (g.link != null) paint.color = savedColor
             if (paintMutated) {
                 paint.textSize = savedSize
                 paint.isFakeBoldText = savedFakeBold

@@ -27,4 +27,7 @@
     <string name="reading_time_hours">残り 約%1$d時間</string>
     <string name="reading_time_hours_minutes">残り 約%1$d時間%2$d分</string>
     <string name="reading_time_unavailable">残り時間 —</string>
+    <string name="remove_book_from_shelf">本棚から削除</string>
+    <string name="remove_book_confirmation">「%1$s」を本棚から削除しますか？元のファイルは削除されません。</string>
+    <string name="remove_book">削除</string>
 </resources>

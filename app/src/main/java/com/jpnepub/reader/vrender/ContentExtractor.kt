@@ -15,7 +15,7 @@ import java.io.StringReader
  *   <ruby><rt>..</rt></ruby> → Ruby
  *   <img src="..">    → Image
  *   <h1>..<h6>        → 段落扱い (ParaBreak 前後)
- *   <script> <style>  → 内容を破棄
+ *   <script> <style> / SVG の <title> <desc> → 内容を破棄
  *   それ以外のタグ     → 透過 (子孫のテキストは拾う)
  */
 class ContentExtractor {
@@ -61,7 +61,7 @@ class ContentExtractor {
         parser.setInput(StringReader(cleaned))
 
         val textBuffer = StringBuilder()
-        var skipDepth = 0        // <script> / <style> 内はスキップ
+        var skipDepth = 0        // 非表示要素内のテキストはスキップ
         // 親字と読みを分けて収集する。rp はルビ非対応環境用の括弧なので捨てる。
         val rubyBase = StringBuilder()
         val rubyReading = StringBuilder()
@@ -108,12 +108,15 @@ class ContentExtractor {
         // EpubBook.textOrientationClasses と照合する。
         val classStack = ArrayDeque<String>()
 
+        var currentLink: EpubLink? = null
+        val linkStack = mutableListOf<EpubLink?>()
+
         fun flushHeadingText() {
             if (headingBuffer.isEmpty()) return
             val t = sanitizeExtractedText(headingBuffer.toString())
             // ルビを複数 <ruby> に分割したあいだの整形空白だけが残る TextRun は
             // 縦組みで 1 字分の空列に見えるので捨てる。
-            if (t.isNotBlank()) headingParts.add(ContentNode.HeadingPart.Text(t))
+            if (t.isNotBlank()) headingParts.add(ContentNode.HeadingPart.Text(t, link = currentLink))
             headingBuffer.setLength(0)
         }
 
@@ -124,7 +127,7 @@ class ContentExtractor {
             if (textBuffer.isEmpty()) return
             val t = sanitizeExtractedText(textBuffer.toString())
             if (t.isNotBlank()) {
-                nodes.add(ContentNode.TextRun(t, currentCssClass()))
+                nodes.add(ContentNode.TextRun(t, currentCssClass(), currentLink))
             }
             textBuffer.clear()
         }
@@ -134,9 +137,9 @@ class ContentExtractor {
             val reading = sanitizeExtractedText(rubyReading.toString())
             if (base.isNotBlank()) {
                 when {
-                    headingLevel != 0 -> headingParts.add(ContentNode.HeadingPart.Text(base, reading))
-                    reading.isNotBlank() -> nodes.add(ContentNode.Ruby(base, reading))
-                    else -> nodes.add(ContentNode.TextRun(base, currentCssClass()))
+                    headingLevel != 0 -> headingParts.add(ContentNode.HeadingPart.Text(base, reading, currentLink))
+                    reading.isNotBlank() -> nodes.add(ContentNode.Ruby(base, reading, currentLink))
+                    else -> nodes.add(ContentNode.TextRun(base, currentCssClass(), currentLink))
                 }
             }
             rubyBase.clear()
@@ -169,7 +172,9 @@ class ContentExtractor {
                         // 全ての開始タグで `id="..."` をアンカーマーカーとして記録する。
                         // TOC の `#fragment` 付きリンクから章内の正しいページへ
                         // ジャンプするためのランドマーク。0 幅なのでレイアウトには影響しない。
-                        val elemId = readElementId(parser)
+                        val elemId = readElementId(parser).ifEmpty {
+                            if (name == "a") parser.getAttributeValue(null, "name").orEmpty() else ""
+                        }
                         if (elemId.isNotEmpty() && skipDepth == 0 && footnoteAnchorDepth == 0) {
                             flushText()
                             nodes.add(ContentNode.Anchor(elemId))
@@ -188,7 +193,7 @@ class ContentExtractor {
                         }
                         classStack.addLast(elemClass)
                         when (name) {
-                            "script", "style", "head" -> skipDepth++
+                            "script", "style", "head", "title", "desc", "svg:title", "svg:desc" -> skipDepth++
                             "ruby" -> rubyDepth++
                             "rt" -> {
                                 inRt = true
@@ -204,12 +209,18 @@ class ContentExtractor {
                                 // 見出し内の <br> は単に無視 (1行の見出しとして整形)
                             }
                             "a" -> {
-                                val href = parser.getAttributeValue(null, "href") ?: ""
+                                val linkHref = parser.getAttributeValue(null, "href") ?: ""
                                 val epubType = parser.getAttributeValue(null, "epub:type")
                                     ?: parser.getAttributeValue("http://www.idpf.org/2007/ops", "type")
                                     ?: ""
                                 val role = parser.getAttributeValue(null, "role") ?: ""
-                                val isFootnote = isFootnoteRefAnchor(href, epubType, role)
+                                val isFootnote = isFootnoteRefAnchor(linkHref, epubType, role)
+                                linkStack.add(currentLink)
+                                if (!isFootnote && linkHref.isNotBlank() && skipDepth == 0) {
+                                    if (rubyDepth > 0) flushRuby()
+                                    if (headingLevel > 0) flushHeadingText() else flushText()
+                                    currentLink = EpubLink(href, linkHref)
+                                }
                                 anchorFootnoteStack.addLast(isFootnote)
                                 if (isFootnote) footnoteAnchorDepth++
                             }
@@ -350,7 +361,7 @@ class ContentExtractor {
                         // END_TAG でも無条件で 1 つ pop して深さを一致させる。
                         if (classStack.isNotEmpty()) classStack.removeLast()
                         when (name) {
-                            "script", "style", "head" -> if (skipDepth > 0) skipDepth--
+                            "script", "style", "head", "title", "desc", "svg:title", "svg:desc" -> if (skipDepth > 0) skipDepth--
                             "ruby" -> {
                                 flushRuby()
                                 if (rubyDepth > 0) rubyDepth--
@@ -361,6 +372,12 @@ class ContentExtractor {
                             "a" -> {
                                 if (anchorFootnoteStack.isNotEmpty()) {
                                     val wasFootnote = anchorFootnoteStack.removeLast()
+                                    val previousLink = linkStack.removeAt(linkStack.lastIndex)
+                                    if (currentLink != previousLink) {
+                                        if (rubyDepth > 0) flushRuby()
+                                        if (headingLevel > 0) flushHeadingText() else flushText()
+                                        currentLink = previousLink
+                                    }
                                     if (wasFootnote && footnoteAnchorDepth > 0) {
                                         footnoteAnchorDepth--
                                     }
@@ -398,7 +415,7 @@ class ContentExtractor {
                     }
                     XmlPullParser.TEXT -> {
                         if (skipDepth > 0) {
-                            // <script>/<style>/<head> 内はスキップ
+                            // SVG のラベルなど、描画対象外のテキストは取り込まない。
                         } else if (footnoteAnchorDepth > 0) {
                             // 脚注参照リンクの中身 ("（13）" など) は捨てる
                         } else if (inRp) {

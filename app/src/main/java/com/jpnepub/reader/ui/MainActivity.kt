@@ -9,6 +9,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.core.view.WindowCompat
@@ -55,9 +56,7 @@ class MainActivity : AppCompatActivity() {
         bookshelf = BookshelfStore(getSharedPreferences("bookshelf", MODE_PRIVATE))
         bookList.addAll(bookshelf.read())
         palette = BookshelfPalette.resolve(this, AppTheme.isDark(this))
-        adapter = BookshelfAdapter(bookList, palette) { entry ->
-            launchReader(entry.uri)
-        }
+        adapter = BookshelfAdapter(bookList, palette, { entry -> launchReader(entry.uri) }, ::confirmRemoveBook)
         binding.bookshelfRecycler.layoutManager = LinearLayoutManager(this)
         binding.bookshelfRecycler.adapter = adapter
 
@@ -164,9 +163,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val sharedEpubDirectory get() = File(noBackupFilesDir, "shared-epubs")
+
     private fun importSharedEpub(source: Uri): BookEntry {
         // Shared content URIs often lose permission once the sending activity is gone.
-        val directory = File(noBackupFilesDir, "shared-epubs")
+        val directory = sharedEpubDirectory
         if (!directory.mkdirs() && !directory.isDirectory) throw IOException("Cannot create EPUB library")
         val temporary = File.createTempFile("import-", ".epub", directory)
         try {
@@ -184,6 +185,37 @@ class MainActivity : AppCompatActivity() {
             return BookEntry(book.title, book.author, storedUri)
         } finally {
             temporary.delete()
+        }
+    }
+
+    private fun confirmRemoveBook(entry: BookEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.remove_book_from_shelf)
+            .setMessage(getString(R.string.remove_book_confirmation, entry.title))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.remove_book) { _, _ ->
+                bookshelf.write(bookshelf.read().filterNot { it.uri == entry.uri })
+                deleteSharedCopy(entry.uri)
+                refreshBookshelf()
+            }
+            .show()
+    }
+
+    private fun deleteSharedCopy(uri: Uri) {
+        if (uri.scheme != "file" || !uri.authority.isNullOrEmpty()) return
+        val file = uri.path?.let(::File) ?: return
+        if (!Regex("[0-9a-f]{64}[.]epub").matches(file.name)) return
+        // A document provider or a user-selected file is never app-owned.
+        try {
+            val directory = sharedEpubDirectory.canonicalFile
+            if (directory.parentFile == noBackupFilesDir.canonicalFile &&
+                directory.name == "shared-epubs" &&
+                file.canonicalFile == File(directory, file.name) && file.isFile
+            ) {
+                file.delete()
+            }
+        } catch (_: IOException) {
+            // The shelf entry is removed even if its private file has already gone.
         }
     }
 

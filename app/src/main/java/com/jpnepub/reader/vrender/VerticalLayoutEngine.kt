@@ -34,6 +34,7 @@ data class PositionedGlyph(
     val bold: Boolean = false,   // 明示的に太字で描画するか (見出し)
     // 90°回転する横組みラン。値は比例幅で計った送り、y はラン先頭の座標。
     val sidewaysAdvance: Float? = null,
+    val link: EpubLink? = null,
 )
 
 data class PositionedImage(
@@ -397,6 +398,8 @@ class VerticalLayoutEngine(
 
         // 親字と読みを同じ列・ページに置き終わってから列を進める。
         // 一列に収まらない親字は、列ごとに読みも同じ比率で分割する。
+        var activeLink: EpubLink? = null
+
         fun placeRuby(base: String, reading: String, scale: Float = 1f) {
             val n = base.codePointCount(0, base.length)
             if (n == 0) return
@@ -443,7 +446,7 @@ class VerticalLayoutEngine(
                         text = glyphText,
                         x = centerX, y = y,
                         rotated = ch != null && needsRotation(ch, ""),
-                        isRuby = false, sizeScale = scale, bold = scale > 1f,
+                        isRuby = false, sizeScale = scale, bold = scale > 1f, link = activeLink,
                     ))
                 }
                 placed += count
@@ -463,7 +466,7 @@ class VerticalLayoutEngine(
                         currentGlyphs.add(PositionedGlyph(
                             text = String(Character.toChars(cp)),
                             x = rubyX, y = rubyStart + i * rubyStep,
-                            rotated = false, isRuby = true, sizeScale = rubyScale,
+                            rotated = false, isRuby = true, sizeScale = rubyScale, link = activeLink,
                         ))
                     }
                     read = readEnd
@@ -543,6 +546,7 @@ class VerticalLayoutEngine(
                     sizeScale = scale,
                     bold = bold,
                     sidewaysAdvance = bestWidth,
+                    link = activeLink,
                 ))
                 rememberCluster(text.codePointAt(start), text.codePointBefore(bestEnd), rowY - ascent + bestWidth)
                 rowY += bestWidth
@@ -605,6 +609,7 @@ class VerticalLayoutEngine(
                     isRuby = false,
                     sizeScale = scale,
                     bold = bold,
+                    link = activeLink,
                 ))
                 // The optical offset is clamped inside the existing descent.
                 rememberCluster(cp, cp, rowY + fm.descent * scale)
@@ -619,6 +624,11 @@ class VerticalLayoutEngine(
         }
 
         for ((nodeIndex, node) in content.withIndex()) {
+            activeLink = when (node) {
+                is ContentNode.TextRun -> node.link
+                is ContentNode.Ruby -> node.link
+                else -> null
+            }
             when (node) {
                 is ContentNode.TextRun -> {
                     placeText(node.text, node.cssClass, indent = pendingParaIndent) { offset, cp, span, extent ->
@@ -778,17 +788,7 @@ class VerticalLayoutEngine(
                         rowY = firstRowBaseline
                         isFirstGlyphOfColumn = true
                     }
-                    // PageBreak の直後に Anchor がある場合、pendingAnchorIds が解決される
-                    // までは pages.size が古いままなので、空でも新しいページを開始して
-                    // 次のコンテンツが新しいページに載るようにする。
-                    if (node is ContentNode.PageBreak && pendingAnchorIds.isNotEmpty()) {
-                        pages.add(Page(currentGlyphs, currentImages))
-                        currentGlyphs = mutableListOf()
-                        currentImages = mutableListOf()
-                        colIndex = 0
-                        rowY = firstRowBaseline
-                        isFirstGlyphOfColumn = true
-                    }
+                    // Pending anchors resolve on the next glyph, not on an empty page.
                     pendingParaIndent = false
                 }
                 is ContentNode.Heading -> {
@@ -875,6 +875,7 @@ class VerticalLayoutEngine(
                     }
 
                     for ((partIndex, part) in node.parts.withIndex()) {
+                        activeLink = (part as? ContentNode.HeadingPart.Text)?.link
                         when (part) {
                             is ContentNode.HeadingPart.Text -> {
                                 if (part.reading.isNotBlank()) {

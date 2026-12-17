@@ -39,6 +39,7 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
     )
 
     var onSwipe: ((toRight: Boolean) -> Unit)? = null
+    var onContentTap: ((x: Float, y: Float) -> Boolean)? = null
     var onPageTap: ((fractionX: Float) -> Unit)? = null
     internal var paperDragEnabled: (() -> Boolean)? = null
     internal var paperPreviewFor: ((toRight: Boolean) -> PaperPreview?)? = null
@@ -97,7 +98,7 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
                     } else if (!moved && abs(dx) <= slop && abs(dy) <= slop &&
                         event.eventTime - event.downTime < 300L) {
                         performClick()
-                        onPageTap?.invoke(downX / width)
+                        if (onContentTap?.invoke(downX, downY) != true) onPageTap?.invoke(downX / width)
                     }
                 }
                 releaseVelocityTracker()

@@ -8,7 +8,8 @@ import com.jpnepub.reader.databinding.ItemBookBinding
 internal class BookshelfAdapter(
     private val books: List<MainActivity.BookEntry>,
     private var palette: BookshelfPalette,
-    private val onClick: (MainActivity.BookEntry) -> Unit
+    private val onClick: (MainActivity.BookEntry) -> Unit,
+    private val onLongClick: (MainActivity.BookEntry) -> Unit
 ) : RecyclerView.Adapter<BookshelfAdapter.ViewHolder>() {
 
     inner class ViewHolder(private val binding: ItemBookBinding) :
@@ -23,6 +24,10 @@ internal class BookshelfAdapter(
             binding.tvBookAuthor.text = entry.author.ifEmpty { "不明" }
             binding.tvBookPath.text = entry.uri.lastPathSegment ?: ""
             binding.root.setOnClickListener { onClick(entry) }
+            binding.root.setOnLongClickListener {
+                onLongClick(entry)
+                true
+            }
         }
     }
 

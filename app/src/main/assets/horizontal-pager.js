@@ -118,6 +118,15 @@ function setupHorizontalPager(options) {
         var total = totalPages();
         var initial = options.fromEnd ? total - 1 : columnAt(options.resumeText, total,
             Math.max(0, Math.min(total - 1, Math.round((total - 1) * options.fraction))));
+        if (options.fragment) {
+            var target = document.getElementById(options.fragment) ||
+                Array.from(document.getElementsByName(options.fragment)).find(function(el) {
+                    return el.tagName.toLowerCase() === 'a';
+                });
+            var rect = target && target.getClientRects()[0];
+            if (rect) initial = Math.max(0, Math.min(total - 1,
+                Math.floor((rect.left + scroller.scrollLeft - leadingLeaf + .25) / pitch)));
+        }
         var fontFrame = 0;
         var pager = {
             p: initial, n: total, first: -1,

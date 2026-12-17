@@ -56,9 +56,9 @@ internal fun withTextPageAnchor(nodes: List<ContentNode>, offset: Int): List<Con
             is ContentNode.Ruby -> {
                 val i = split(node.base)
                 val j = readingSplit(node.ruby, remaining, len)
-                if (i > 0 && remaining > 0) result.add(ContentNode.Ruby(node.base.substring(0, i), node.ruby.substring(0, j)))
+                if (i > 0 && remaining > 0) result.add(node.copy(base = node.base.substring(0, i), ruby = node.ruby.substring(0, j)))
                 boundary()
-                result.add(ContentNode.Ruby(node.base.substring(i), node.ruby.substring(j)))
+                result.add(node.copy(base = node.base.substring(i), ruby = node.ruby.substring(j)))
             }
             is ContentNode.Heading -> {
                 val before = mutableListOf<ContentNode.HeadingPart>()
@@ -75,10 +75,10 @@ internal fun withTextPageAnchor(nodes: List<ContentNode>, offset: Int): List<Con
                     } else {
                         val i = split(part.text)
                         val j = readingSplit(part.reading, remaining, size)
-                        if (i > 0) before.add(ContentNode.HeadingPart.Text(part.text.substring(0, i), part.reading.substring(0, j)))
+                        if (i > 0) before.add(part.copy(text = part.text.substring(0, i), reading = part.reading.substring(0, j)))
                         if (before.isNotEmpty()) result.add(node.copy(parts = before))
                         boundary()
-                        after.add(ContentNode.HeadingPart.Text(part.text.substring(i), part.reading.substring(j)))
+                        after.add(part.copy(text = part.text.substring(i), reading = part.reading.substring(j)))
                     }
                 }
                 result.add(node.copy(parts = after))

@@ -535,7 +535,7 @@ class EpubParser(private val context: Context) {
                 val fullPath = resolveHref(opfDir, ncxEntry.value.first)
                 val data = resources[fullPath]
                 if (data != null) {
-                    val ncxEntries = parseNcxToc(data)
+                    val ncxEntries = parseNcxToc(data, fullPath)
                     if (ncxEntries.isNotEmpty()) return@run ncxEntries
                 }
             }
@@ -599,8 +599,7 @@ class EpubParser(private val context: Context) {
         }
         val hrefNoFrag = baseEntry.href.substringBefore('#')
         if (hrefNoFrag.isEmpty()) return baseEntry
-        // hrefNoFrag は parseNavToc 内で resolveHref 済み (basePath基準)
-        // または NCX 内では opf 基準の相対。両方を試す。
+        // nav/NCX の href は TOC 文書基準で解決済み。壊れた EPUB 用に OPF 基準も試す。
         val candidatePaths = listOf(
             normalizePath(hrefNoFrag),
             resolveHref(opfDir, hrefNoFrag),
@@ -1214,9 +1213,16 @@ class EpubParser(private val context: Context) {
         return parts.joinToString("/")
     }
 
+    // A TOC document can live in a different directory from the package or the chapter.
+    private fun resolveTocHref(source: String, href: String): String {
+        if (href.isBlank() || Uri.parse(href).scheme != null || href.startsWith("//")) return href
+        val path = href.substringBefore('#').substringBefore('?')
+        val target = if (path.isEmpty()) source else resolveRelativePath(source.substringBeforeLast('/', ""), path)
+        return if ('#' in href) "$target#${href.substringAfter('#')}" else target
+    }
+
     private fun parseNavToc(html: String, basePath: String): List<TocEntry> {
         val entries = mutableListOf<TocEntry>()
-        val baseDir = basePath.substringBeforeLast('/', "")
 
         // EPUB3 の nav.xhtml には `<nav epub:type="toc">` のほか
         // `<nav epub:type="page-list">` (ページ番号一覧) や
@@ -1226,7 +1232,7 @@ class EpubParser(private val context: Context) {
         val tocBlock = extractTocNavBlock(html) ?: html
         val linkPattern = Regex("""<a[^>]+href="([^"]*)"[^>]*>([\s\S]*?)</a>""")
         for (match in linkPattern.findAll(tocBlock)) {
-            val href = resolveHref(baseDir, match.groupValues[1])
+            val href = resolveTocHref(basePath, match.groupValues[1].replace("&amp;", "&"))
             // <a> 内に <span> や画像断片を許容するため、まず HTML タグ/実体参照を剥がしてから正規化する
             val inner = match.groupValues[2]
                 .replace(Regex("<[^>]+>"), "")
@@ -1300,7 +1306,7 @@ class EpubParser(private val context: Context) {
         val children = mutableListOf<TocEntry>()
     }
 
-    private fun parseNcxToc(data: ByteArray): List<TocEntry> {
+    private fun parseNcxToc(data: ByteArray, source: String): List<TocEntry> {
         val entries = mutableListOf<TocEntry>()
         val xml = decodeWithDetection(data)
         val parser = newParser()
@@ -1336,7 +1342,7 @@ class EpubParser(private val context: Context) {
                             if (cleaned.isNotEmpty()) {
                                 val entry = TocEntry(
                                     title = cleaned,
-                                    href = builder.href,
+                                    href = resolveTocHref(source, builder.href),
                                     children = builder.children.toList(),
                                 )
                                 if (stack.isNotEmpty()) {

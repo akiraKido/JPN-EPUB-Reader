@@ -52,6 +52,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONTokener
 
 class ReaderActivity : AppCompatActivity() {
 
@@ -74,6 +76,9 @@ class ReaderActivity : AppCompatActivity() {
     private var pageIndex = 0
     private var pageCount = 0
     private var webStartFromEnd = false
+    private var webFragment: String? = null
+    private var webHasBookLinks = false
+    private val webLinkTag = Regex("""<a\b[^>]*\bhref\s*=""", RegexOption.IGNORE_CASE)
     private var webResume: SavedReadingPosition? = null
     private var webFirstTextOffset = -1
     private var webVisibleLeaves = 1
@@ -414,7 +419,7 @@ class ReaderActivity : AppCompatActivity() {
     function setup() {
         setupHorizontalPager({
             generation: $generation, resumeText: $resumeText, breakAt: $breakAt, fraction: $fraction,
-            fromEnd: $webStartFromEnd, coverW: $coverW, coverH: $coverH
+            fromEnd: $webStartFromEnd, coverW: $coverW, coverH: $coverH, fragment: ${JSONObject.quote(webFragment.orEmpty())}
         });
     }
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', setup);
@@ -452,6 +457,33 @@ class ReaderActivity : AppCompatActivity() {
         }
         binding.pager.onPaperCommit = { right ->
             turnPage(next = right == forwardMovesRight, carryPaperDrag = true)
+        }
+        binding.pager.onContentTap = contentTap@{ x, y ->
+            if (closeReaderOptions != null || barsVisible || isMangaMode || pageCount == 0) return@contentTap false
+            if (useNativeVertical) {
+                val link = binding.verticalView.linkAt(x, y) ?: return@contentTap false
+                followBookLink(link.source, link.href)
+            } else {
+                if (!webHasBookLinks) return@contentTap false
+                val source = book?.spine?.getOrNull(currentChapter)?.href ?: return@contentTap false
+                val webView = binding.webView
+                if (webView.width <= 0 || webView.height <= 0) return@contentTap false
+                val generation = chapterLoadGeneration
+                val fx = x / webView.width
+                val fy = y / webView.height
+                webView.evaluateJavascript("""
+                    (function() {
+                        var el = document.elementFromPoint($fx * window.innerWidth, $fy * window.innerHeight);
+                        var a = el && el.closest('a[href]');
+                        return a ? a.getAttribute('href') : null;
+                    })()
+                """.trimIndent()) { json ->
+                    if (generation != chapterLoadGeneration || useNativeVertical || isFinishing) return@evaluateJavascript
+                    val href = runCatching { JSONTokener(json).nextValue() as? String }.getOrNull()
+                    if (href == null || !followBookLink(source, href)) binding.pager.onPageTap?.invoke(fx)
+                }
+                true
+            }
         }
         binding.pager.onPageTap = { x ->
             when {
@@ -637,7 +669,7 @@ class ReaderActivity : AppCompatActivity() {
         if (useNativeVertical) {
             loadChapterNative(index, b, anchorId, resume, spreadStartPage, alignTextStart)
         } else {
-            loadChapterWebView(index, resume)
+            loadChapterWebView(index, resume, anchorId)
         }
     }
 
@@ -675,10 +707,12 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadChapterWebView(index: Int, resume: SavedReadingPosition?) {
+    private fun loadChapterWebView(index: Int, resume: SavedReadingPosition?, anchorId: String? = null) {
         val r = renderer ?: return
         val generation = chapterLoadGeneration
         webResume = resume
+        webFragment = anchorId
+        webHasBookLinks = false
         webStartFromEnd = pendingStartFromEnd
         pendingStartFromEnd = false
         lifecycleScope.launch {
@@ -686,6 +720,7 @@ class ReaderActivity : AppCompatActivity() {
                 r.renderChapter(index)
             }
             if (generation != chapterLoadGeneration || useNativeVertical) return@launch
+            webHasBookLinks = webLinkTag.containsMatchIn(html)
             binding.webView.loadDataWithBaseURL(
                 null, html, "text/html", "UTF-8", null
             )
@@ -933,26 +968,21 @@ class ReaderActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.toc)
             .setAdapter(adapter) { _, which ->
-                val fullHref = flat[which].first.href
-                val href = fullHref.substringBefore('#')
-                val fragment = if (fullHref.contains('#')) {
-                    fullHref.substringAfter('#').takeIf { it.isNotEmpty() }?.let { raw ->
-                        Uri.decode(raw).trim().takeIf { it.isNotEmpty() }
-                    }
-                } else null
-                val idx = b.spine.indexOfFirst {
-                    it.href == href || it.href.endsWith(href)
-                }
-                if (idx >= 0) {
-                    interruptReadingPace()
-                    paceReposition = true
-                    loadChapter(idx, anchorId = fragment)
-                }
+                followBookLink(null, flat[which].first.href)
             }
             .setOnDismissListener {
                 if (barsVisible) toggleBars()
             }
             .show()
+    }
+
+    private fun followBookLink(source: String?, href: String): Boolean {
+        val b = book ?: return false
+        val target = resolveBookLink(source, href, b.spine.map { it.href }) ?: return false
+        interruptReadingPace()
+        paceReposition = true
+        loadChapter(target.chapter, anchorId = target.fragment)
+        return true
     }
 
     /**
