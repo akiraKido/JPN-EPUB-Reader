@@ -1,6 +1,10 @@
 package com.jpnepub.reader.ui
 
 import android.content.Intent
+import android.content.IntentFilter
+import android.app.Instrumentation
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
 import android.net.Uri
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -25,6 +29,10 @@ class BookTocLinkTest {
 
     @Test fun horizontalTocTapOpensTheFragmentPage() = tapTocLink(vertical = false)
 
+    @Test fun verticalLongPressSearchesInBrowser() = tapTocLink(vertical = true, lookup = true)
+
+    @Test fun horizontalLongPressSearchesInBrowser() = tapTocLink(vertical = false, lookup = true)
+
     @Test fun targetsResolveOnlyAgainstReadingOrder() {
         val spine = listOf("OPS/nav/nav.xhtml", "OPS/text/one.xhtml")
         assertEquals(BookLinkTarget(1, "節"), resolveBookLink(spine[0], "../text/one.xhtml#%E7%AF%80", spine))
@@ -47,11 +55,11 @@ class BookTocLinkTest {
         }
     }
 
-    private fun tapTocLink(vertical: Boolean) {
+    private fun tapTocLink(vertical: Boolean, lookup: Boolean = false) {
         val runner = InstrumentationRegistry.getInstrumentation()
         val context = runner.targetContext
         val original = ReaderConfig.load(context)
-        val file = makeBook(context.cacheDir)
+        val file = makeBook(context.cacheDir, lookup = lookup)
         val uri = Uri.fromFile(file)
         val positions = ReadingPositionStore(context.getSharedPreferences("reading_positions", 0))
         ReaderConfig.save(context, original.copy(verticalWriting = vertical, animateTurns = false))
@@ -101,6 +109,46 @@ class BookTocLinkTest {
                 }
             }
             assertTrue("Contents link hit area [$x,$y]", x >= 0f && y >= 0f)
+            if (lookup) {
+                val search = CompletableFuture<Intent>()
+                val monitor = object : Instrumentation.ActivityMonitor() {
+                    override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                        if (intent.action != Intent.ACTION_VIEW || intent.data?.host != "www.google.com") return null
+                        search.complete(intent)
+                        return Instrumentation.ActivityResult(0, null)
+                    }
+                }
+                runner.addMonitor(monitor)
+                try {
+                    val down = SystemClock.uptimeMillis()
+                    fun event(action: Int) = runner.runOnMainSync {
+                        MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).also {
+                            pager.dispatchTouchEvent(it)
+                            it.recycle()
+                        }
+                    }
+                    event(MotionEvent.ACTION_DOWN)
+                    SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
+                    event(MotionEvent.ACTION_UP)
+                    var button: AccessibilityNodeInfo? = null
+                    waitUntil("Long press did not show the search action") {
+                        val root = runner.uiAutomation.rootInActiveWindow
+                        button = root?.findAccessibilityNodeInfosByText("意味を検索")
+                            ?.firstOrNull { it.isClickable }
+                        button != null
+                    }
+                    assertEquals(null, search.getNow(null))
+                    assertTrue(button!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    val launch = search.get(5, TimeUnit.SECONDS)
+                    assertEquals("https", launch.data?.scheme)
+                    assertEquals("/search", launch.data?.path)
+                    assertEquals("望遠鏡 意味", launch.data?.getQueryParameter("q"))
+                    assertEquals("OPS/nav/nav.xhtml", positions.read(uri)?.href)
+                    return
+                } finally {
+                    runner.removeMonitor(monitor)
+                }
+            }
             runner.runOnMainSync {
                 val time = SystemClock.uptimeMillis()
                 for ((action, offset) in listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 40L)) {
@@ -121,7 +169,7 @@ class BookTocLinkTest {
         }
     }
 
-    private fun makeBook(directory: File, useNcx: Boolean = false): File =
+    private fun makeBook(directory: File, useNcx: Boolean = false, lookup: Boolean = false): File =
         File.createTempFile("toc-link-test", ".epub", directory).apply {
             ZipOutputStream(outputStream()).use { zip ->
                 fun add(path: String, content: String) {
@@ -141,7 +189,7 @@ class BookTocLinkTest {
                 """.trimIndent())
                 add("OPS/nav/nav.xhtml", """
                     <html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc">
-                    <ol><li><a href="../text/one.xhtml#target">節へ</a></li></ol>
+                    <ol><li><a href="../text/one.xhtml#target">${if (lookup) "望遠鏡" else "節へ"}</a></li></ol>
                     </nav></body></html>
                 """.trimIndent())
                 if (useNcx) add("OPS/nav/toc.ncx", """

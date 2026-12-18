@@ -35,6 +35,7 @@ data class PositionedGlyph(
     // 90°回転する横組みラン。値は比例幅で計った送り、y はラン先頭の座標。
     val sidewaysAdvance: Float? = null,
     val link: EpubLink? = null,
+    val textGroup: Int = 0, // Word lookup must not join across explicit breaks.
 )
 
 data class PositionedImage(
@@ -246,6 +247,7 @@ class VerticalLayoutEngine(
         }
 
         var pendingParaIndent = false
+        var textGroup = 0
 
         // アンカーは 0 幅のため、直後に現れる最初のコンテンツが載るページを
         // 記録したい。`pending` に積んで、次の glyph/image 投入時に解決する。
@@ -446,7 +448,7 @@ class VerticalLayoutEngine(
                         text = glyphText,
                         x = centerX, y = y,
                         rotated = ch != null && needsRotation(ch, ""),
-                        isRuby = false, sizeScale = scale, bold = scale > 1f, link = activeLink,
+                        isRuby = false, sizeScale = scale, bold = scale > 1f, link = activeLink, textGroup = textGroup,
                     ))
                 }
                 placed += count
@@ -547,6 +549,7 @@ class VerticalLayoutEngine(
                     bold = bold,
                     sidewaysAdvance = bestWidth,
                     link = activeLink,
+                    textGroup = textGroup,
                 ))
                 rememberCluster(text.codePointAt(start), text.codePointBefore(bestEnd), rowY - ascent + bestWidth)
                 rowY += bestWidth
@@ -610,6 +613,7 @@ class VerticalLayoutEngine(
                     sizeScale = scale,
                     bold = bold,
                     link = activeLink,
+                    textGroup = textGroup,
                 ))
                 // The optical offset is clamped inside the existing descent.
                 rememberCluster(cp, cp, rowY + fm.descent * scale)
@@ -645,6 +649,7 @@ class VerticalLayoutEngine(
                     placeRuby(node.base, node.ruby)
                 }
                 is ContentNode.Image -> {
+                    textGroup++
                     // ImageRoleClassifier が class / ラッパー / 行内文脈 / 寸法 / 前後ノードを
                     // 総合して GAIJI / FULLPAGE / HALFPAGE / SKIP を決める。
                     val dims = imageSizeResolver(node.src)
@@ -759,6 +764,7 @@ class VerticalLayoutEngine(
                     }
                 }
                 is ContentNode.ParaBreak -> {
+                    textGroup++
                     // 段落区切り: 現在カラムを閉じて次カラムへ、次文字で字下げ
                     if (!isFirstGlyphOfColumn) {
                         startNewColumn()
@@ -766,6 +772,7 @@ class VerticalLayoutEngine(
                     pendingParaIndent = true
                 }
                 is ContentNode.LineBreak -> {
+                    textGroup++
                     if (!isFirstGlyphOfColumn) {
                         startNewColumn()
                     }
@@ -792,6 +799,7 @@ class VerticalLayoutEngine(
                     pendingParaIndent = false
                 }
                 is ContentNode.Heading -> {
+                    textGroup++
                     // 見出し: 本文より大きく・太字で描画する専用行。
                     // 必ずカラム先頭から開始する (途中から見出しが始まるのは避ける)。
                     if (!isFirstGlyphOfColumn) {
@@ -899,6 +907,7 @@ class VerticalLayoutEngine(
                         startNewColumn()
                     }
                     bodyColumn = true
+                    textGroup++
                     pendingParaIndent = false
                 }
             }

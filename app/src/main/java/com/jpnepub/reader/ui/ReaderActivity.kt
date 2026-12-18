@@ -2,6 +2,7 @@ package com.jpnepub.reader.ui
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -18,10 +19,13 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -90,7 +94,7 @@ class ReaderActivity : AppCompatActivity() {
     private var fontPinIsTemporary = false
     private var webFontReflowRequest = 0
     private val textAnchorScript by lazy {
-        listOf("text-page-anchor.js", "horizontal-pager.js").joinToString("\n") { name ->
+        listOf("text-page-anchor.js", "horizontal-pager.js", "word-lookup.js").joinToString("\n") { name ->
             assets.open(name).bufferedReader().use { it.readText() }
         }
     }
@@ -458,6 +462,7 @@ class ReaderActivity : AppCompatActivity() {
         binding.pager.onPaperCommit = { right ->
             turnPage(next = right == forwardMovesRight, carryPaperDrag = true)
         }
+        binding.pager.onContentLongPress = ::lookupAt
         binding.pager.onContentTap = contentTap@{ x, y ->
             if (closeReaderOptions != null || barsVisible || isMangaMode || pageCount == 0) return@contentTap false
             if (useNativeVertical) {
@@ -497,6 +502,69 @@ class ReaderActivity : AppCompatActivity() {
         }
         binding.btnToc.setOnClickListener { showTocDialog() }
         binding.btnSettings.setOnClickListener { showReaderOptions() }
+    }
+
+    private fun lookupAt(x: Float, y: Float): Boolean {
+        if (closeReaderOptions != null || barsVisible || isMangaMode || pageCount == 0 ||
+            binding.progressBar.visibility == View.VISIBLE) return false
+        if (useNativeVertical) {
+            val (text, offset) = binding.verticalView.textForLookup(x, y) ?: return false
+            val word = lookupWord(text, offset) ?: return false
+            showWordLookup(word)
+        } else {
+            val web = binding.webView
+            if (web.width <= 0 || web.height <= 0) return false
+            val generation = chapterLoadGeneration
+            val page = pageIndex
+            val fx = x / web.width
+            val fy = y / web.height
+            web.evaluateJavascript("""
+                typeof window.JpnEpubWordLookup === 'function' ?
+                    window.JpnEpubWordLookup($fx * innerWidth, $fy * innerHeight) : null
+            """.trimIndent()) { json ->
+                if (generation != chapterLoadGeneration || page != pageIndex || useNativeVertical ||
+                    barsVisible || closeReaderOptions != null || isFinishing || isDestroyed || !hasWindowFocus()) {
+                    return@evaluateJavascript
+                }
+                val pair = runCatching { org.json.JSONArray(json) }.getOrNull() ?: return@evaluateJavascript
+                lookupWord(pair.optString(0), pair.optInt(1, -1))?.let(::showWordLookup)
+            }
+        }
+        return true
+    }
+
+    private fun showWordLookup(word: String) {
+        val term = EditText(this).apply {
+            setSingleLine()
+            setText(word)
+            setSelection(length())
+            filters = arrayOf(android.text.InputFilter.LengthFilter(80))
+            contentDescription = getString(R.string.lookup_word)
+        }
+        val container = FrameLayout(this).apply {
+            val inset = (24 * resources.displayMetrics.density).toInt()
+            setPadding(inset, 0, inset, 0)
+            addView(term, FrameLayout.LayoutParams(-1, -2))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.lookup_word)
+            .setView(container)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.lookup_search) { _, _ ->
+                val query = term.text.toString().trim()
+                if (query.isNotEmpty()) {
+                    saveCurrentReadingPosition()
+                    try {
+                        startActivity(googleMeaningIntent(query))
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(this, R.string.lookup_no_browser, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .create().apply {
+                window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+                show()
+            }
     }
 
     private fun extractChapter(b: EpubBook, index: Int): List<ContentNode> {

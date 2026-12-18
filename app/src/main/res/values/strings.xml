@@ -30,4 +30,7 @@
     <string name="remove_book_from_shelf">本棚から削除</string>
     <string name="remove_book_confirmation">「%1$s」を本棚から削除しますか？元のファイルは削除されません。</string>
     <string name="remove_book">削除</string>
+    <string name="lookup_word">検索する語句</string>
+    <string name="lookup_search">意味を検索</string>
+    <string name="lookup_no_browser">ブラウザを開けませんでした</string>
 </resources>

@@ -512,17 +512,8 @@ class VerticalEpubView @JvmOverloads constructor(
     }
 
     /** Hit test in the same leaf coordinate system used to draw the glyphs. */
-    internal fun linkAt(x: Float, y: Float): EpubLink? {
+    private fun <T> visibleLeafAt(x: Float, y: Float, hit: (Page, Float, Float) -> T?): T? {
         val right = pages.getOrNull(currentPage) ?: return null
-        fun hit(page: Page, px: Float, py: Float): EpubLink? =
-            page.glyphs.firstOrNull { glyph ->
-                if (glyph.link == null) return@firstOrNull false
-                val paint = if (glyph.isRuby) rubyPaint else mainPaint
-                val size = paint.textSize * glyph.sizeScale
-                val top = if (glyph.sidewaysAdvance != null) glyph.y else glyph.y - size * .9f
-                val bottom = if (glyph.sidewaysAdvance != null) top + glyph.sidewaysAdvance else glyph.y + size * .25f
-                kotlin.math.abs(px - glyph.x) <= size * .5f && py >= top && py <= bottom
-            }?.link
         val geometry = spreadGeometry ?: return hit(right, x, y)
         val key = laidOutKey ?: return null
         val left = pages.getOrNull(currentPage + 1) ?: spreadCompanion
@@ -535,6 +526,41 @@ class VerticalEpubView @JvmOverloads constructor(
             }
         }
         return null
+    }
+
+    private fun glyphHitDistance(glyph: PositionedGlyph, x: Float, y: Float): Float? {
+        val paint = if (glyph.isRuby) rubyPaint else mainPaint
+        val size = paint.textSize * glyph.sizeScale
+        val top = if (glyph.sidewaysAdvance != null) glyph.y else glyph.y - size * .9f
+        val bottom = if (glyph.sidewaysAdvance != null) top + glyph.sidewaysAdvance else glyph.y + size * .25f
+        return if (kotlin.math.abs(x - glyph.x) <= size * .5f && y in top..bottom) {
+            kotlin.math.abs(y - (top + bottom) / 2f)
+        } else null
+    }
+
+    internal fun linkAt(x: Float, y: Float): EpubLink? = visibleLeafAt(x, y) { page, px, py ->
+        page.glyphs.firstOrNull { it.link != null && glyphHitDistance(it, px, py) != null }?.link
+    }
+
+    internal fun textForLookup(x: Float, y: Float): Pair<String, Int>? = visibleLeafAt(x, y) { page, px, py ->
+        val index = page.glyphs.indices.asSequence().mapNotNull { i ->
+            val glyph = page.glyphs[i]
+            if (glyph.isRuby) null else glyphHitDistance(glyph, px, py)?.let { i to it }
+        }.minByOrNull { it.second }?.first ?: return@visibleLeafAt null
+        val glyph = page.glyphs[index]
+        val glyphOffset = glyph.sidewaysAdvance?.takeIf { it > 0 }?.let { advance ->
+            val count = glyph.text.codePointCount(0, glyph.text.length)
+            val offset = ((py - glyph.y) / advance * count).toInt().coerceIn(0, count - 1)
+            glyph.text.offsetByCodePoints(0, offset)
+        } ?: 0
+        // Include text across automatic column wraps, not across paragraphs or images.
+        val before = page.glyphs.subList((index - 96).coerceAtLeast(0), index).asReversed()
+            .takeWhile { it.isRuby || it.textGroup == glyph.textGroup }.asReversed()
+            .filterNot { it.isRuby }.joinToString("") { it.text }.takeLast(96)
+        val after = page.glyphs.subList(index + 1, (index + 97).coerceAtMost(page.glyphs.size))
+            .takeWhile { it.isRuby || it.textGroup == glyph.textGroup }
+            .filterNot { it.isRuby }.joinToString("") { it.text }.take(96)
+        (before + glyph.text + after) to (before.length + glyphOffset)
     }
 
     private fun drawPage(canvas: Canvas, page: Page) {

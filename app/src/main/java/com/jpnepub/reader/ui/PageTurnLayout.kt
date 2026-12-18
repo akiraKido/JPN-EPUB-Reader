@@ -39,6 +39,7 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
     )
 
     var onSwipe: ((toRight: Boolean) -> Unit)? = null
+    var onContentLongPress: ((x: Float, y: Float) -> Boolean)? = null
     var onContentTap: ((x: Float, y: Float) -> Boolean)? = null
     var onPageTap: ((fractionX: Float) -> Unit)? = null
     internal var paperDragEnabled: (() -> Boolean)? = null
@@ -52,6 +53,13 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
     private var downY = 0f
     private var singleTouch = false
     private var moved = false
+    private var longPressed = false
+    private val longPress = Runnable {
+        if (singleTouch && !moved && !waiting && sheet == null) {
+            longPressed = onContentLongPress?.invoke(downX, downY) == true
+            if (longPressed) releaseVelocityTracker()
+        }
+    }
     private var paperDragging = false
     private var paperPreview: PaperPreview? = null
     private var velocity: VelocityTracker? = null
@@ -66,6 +74,11 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
                 downY = event.y
                 singleTouch = true
                 moved = false
+                longPressed = false
+                removeCallbacks(longPress)
+                if (onContentLongPress != null) {
+                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                }
                 releaseVelocityTracker()
                 if (paperDragEnabled?.invoke() == true && ValueAnimator.areAnimatorsEnabled()) {
                     velocity = VelocityTracker.obtain().also { it.addMovement(event) }
@@ -73,19 +86,25 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
                 singleTouch = false
+                removeCallbacks(longPress)
                 cancelPaperDrag()
                 releaseVelocityTracker()
             }
-            MotionEvent.ACTION_MOVE -> if (singleTouch) {
+            MotionEvent.ACTION_MOVE -> if (singleTouch && !longPressed) {
                 velocity?.addMovement(event)
                 val dx = event.x - downX
                 val dy = event.y - downY
-                if (abs(dx) > slop || abs(dy) > slop) moved = true
+                if (abs(dx) > slop || abs(dy) > slop) {
+                    moved = true
+                    removeCallbacks(longPress)
+                }
                 updatePaperDrag(dx, dy)
             }
             MotionEvent.ACTION_UP -> {
-                if (singleTouch && width > 0) {
-                    singleTouch = false
+                removeCallbacks(longPress)
+                val handleTurn = singleTouch && !longPressed && width > 0
+                singleTouch = false
+                if (handleTurn) {
                     val dx = event.x - downX
                     val dy = event.y - downY
                     velocity?.addMovement(event)
@@ -268,10 +287,12 @@ class PageTurnLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        removeCallbacks(longPress)
         cancelTurn()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(longPress)
         singleTouch = false
         releaseVelocityTracker()
         cancelTurn()
