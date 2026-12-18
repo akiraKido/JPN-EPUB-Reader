@@ -17,7 +17,7 @@ function setupHorizontalPager(options) {
     }
 
     var scroller = document.scrollingElement || html;
-    var clientW = 0, clientH = 0, pitch = 0, leaves = 1, leadingLeaf = 0, zoom = 1;
+    var clientW = 0, clientH = 0, pitch = 0, leaves = 1, leadingLeaf = 0, textInset = 0, zoom = 1;
     var coverW = options.coverW, coverH = options.coverH;
     function important(el, name, val) { el.style.setProperty(name, val, 'important'); }
     function size(el, name, val) { important(el, name, val + 'px'); }
@@ -33,6 +33,7 @@ function setupHorizontalPager(options) {
     important(body, 'overflow', 'visible');
     important(body, 'direction', 'ltr');
     important(body, 'column-fill', 'auto');
+    important(body, 'overflow-wrap', 'anywhere');
     var anchors = makeTextAnchors(body);
     var breakAt = options.breakAt;
     var split = breakAt > 0 ? anchors.breakBefore(breakAt) : null;
@@ -75,6 +76,7 @@ function setupHorizontalPager(options) {
         zoom = Math.min(pitch / leafW, h / leafH);
         var columnW = Math.max(1, leafW - 2 * gutter(leafW));
         var columnGap = Math.max(0, pitch / zoom - columnW);
+        textInset = columnGap * zoom / 2;
         size(html, 'width', w);
         size(html, 'height', h);
         important(body, 'zoom', String(zoom));
@@ -92,7 +94,23 @@ function setupHorizontalPager(options) {
     }
     function setForced(value) {
         forced = value;
-        if (split) important(split, 'break-before', value ? 'column' : 'auto');
+        if (split) important(split.root, 'break-before', value ? 'column' : 'auto');
+    }
+    function pinText(offset) {
+        // Replace, rather than accumulate, any temporary page boundary.
+        if (split && breakAt !== offset) {
+            split.undo();
+            split = null;
+            anchors = makeTextAnchors(body);
+        }
+        if (!split && offset > 0) {
+            split = anchors.breakBefore(offset);
+            if (!split) return false;
+            anchors = makeTextAnchors(body);
+        }
+        breakAt = offset;
+        setForced(Boolean(split));
+        return true;
     }
     function totalPages() {
         var range = document.createRange();
@@ -129,7 +147,7 @@ function setupHorizontalPager(options) {
             if (rect) initial = Math.max(0, Math.min(total - 1,
                 Math.floor((rect.left + scroller.scrollLeft - leadingLeaf + .25) / pitch)));
         }
-        var fontFrame = 0;
+        var fontFrame = 0, viewportAnchor = -1;
         var pager = {
             p: initial, n: total, first: -1,
             switchBoundary: function(toPinned) {
@@ -156,13 +174,7 @@ function setupHorizontalPager(options) {
             },
             reflowFontAt: function(offset) {
                 if (split && breakAt !== offset) return false;
-                if (!split && offset > 0) {
-                    split = anchors.breakBefore(offset);
-                    if (!split) return false;
-                    breakAt = offset;
-                    anchors = makeTextAnchors(body);
-                }
-                setForced(Boolean(split));
+                if (!pinText(offset)) return false;
                 var self = this;
                 cancelAnimationFrame(fontFrame);
                 fontFrame = requestAnimationFrame(function() {
@@ -174,9 +186,16 @@ function setupHorizontalPager(options) {
                 });
                 return true;
             },
-            go: function() {
+            readFirst: function() {
+                // Text spilling over from the previous leaf (e.g. unwrapped
+                // code) does not belong to a leaf with an explicit boundary.
+                var minimum = forced && this.p === columnAt(breakAt, this.n, -1) ? breakAt : 0;
+                return anchors.firstOnPage(clientW, leadingLeaf + textInset, minimum);
+            },
+            go: function(keepViewportAnchor) {
                 scroller.scrollLeft = this.p * pitch;
-                this.first = anchors.firstOnPage(clientW, leadingLeaf);
+                this.first = this.readFirst();
+                if (!keepViewportAnchor) viewportAnchor = this.first;
                 report(this.p, this.n, this.first, leaves);
             }
         };
@@ -191,9 +210,19 @@ function setupHorizontalPager(options) {
                 var previousTotal = pager.n;
                 if (!configure()) return;
                 pager.n = totalPages();
-                pager.p = columnAt(pager.first, pager.n, Math.round((pager.n - 1) * pager.p /
+                var offset = viewportAnchor;
+                pager.p = columnAt(offset, pager.n, Math.round((pager.n - 1) * pager.p /
                     Math.max(1, previousTotal - 1)));
-                pager.go();
+                scroller.scrollLeft = pager.p * pitch;
+                // A containing column isn't sufficient: after rotation the
+                // old first character may be halfway down that column.
+                if (offset >= 0 && pager.readFirst() !== offset && pinText(offset)) {
+                    pager.n = totalPages();
+                    pager.p = columnAt(offset, pager.n, pager.p);
+                }
+                // Configuration and insets may arrive in different frames.
+                // Never replace the pre-rotation anchor with an intermediate one.
+                pager.go(true);
             });
         };
         window.addEventListener('resize', pager.onViewportChange);

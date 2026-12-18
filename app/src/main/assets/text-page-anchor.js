@@ -72,6 +72,9 @@ function makeTextAnchors(body) {
         var anchor = locate(offset);
         if (offset <= 0 || !anchor) return null;
         var start = anchor.item.node;
+        var top = start;
+        while (top.parentNode !== body) top = top.parentNode;
+        var original = top.cloneNode(true);
         var para = start.parentElement.closest('p');
         var midParagraph = false;
         if (para) {
@@ -81,8 +84,6 @@ function makeTextAnchors(body) {
             midParagraph = /\S/.test(leading.toString());
             if (midParagraph) para.setAttribute('data-jpnepub-split', '');
         }
-        var top = start;
-        while (top.parentNode !== body) top = top.parentNode;
         var continuation = doc.createRange();
         continuation.setStart(start, anchor.item.starts[anchor.i]);
         continuation.setEndAfter(top);
@@ -104,24 +105,33 @@ function makeTextAnchors(body) {
             }
         }
         body.insertBefore(tail, top.nextSibling);
-        return newRoot;
+        return {
+            root: newRoot,
+            undo: function() {
+                newRoot.remove();
+                top.replaceWith(original);
+            }
+        };
     }
-    function firstOnPage(width, leftEdge) {
+    function firstOnPage(width, leftEdge, minimum) {
         // In a horizontal CSS multi-column page the final character in a run
-        // tells us whether the run reaches this screen; then bisect that run.
+        // tells us whether the run reaches this leaf's text area; then bisect
+        // that run. The TOC or code on the preceding leaf can cross the seam,
+        // so a partial glyph in the gutter isn't the next leaf's first text.
         for (var item of items) {
+            if (item.offset + item.starts.length <= minimum) continue;
             var last = rect(item, item.starts.length - 1);
-            if (!last || last.right <= leftEdge) continue;
-            var lo = 0, hi = item.starts.length - 1;
+            if (!last || last.left < leftEdge - .25) continue;
+            var lo = Math.max(0, minimum - item.offset), hi = item.starts.length - 1;
             while (lo < hi) {
                 var mid = (lo + hi) >> 1;
                 var box = rect(item, mid);
-                if (box && box.right > leftEdge) hi = mid;
+                if (box && box.left >= leftEdge - .25) hi = mid;
                 else lo = mid + 1;
             }
             var first = rect(item, lo);
             if (first && first.left >= width) return -1;
-            if (first && first.right > leftEdge) return item.offset + lo;
+            if (first && first.left >= leftEdge - .25) return item.offset + lo;
         }
         return -1;
     }

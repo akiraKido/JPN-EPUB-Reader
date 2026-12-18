@@ -199,10 +199,7 @@ class VerticalEpubView @JvmOverloads constructor(
         rubyPaint.textSize = fontSizePx * 0.5f
 
         setDarkMode(darkMode)
-        if (hasChapter && pinTextStart != null) {
-            if (activeTextBreak != pinTextStart) composeChapterContent(pinTextStart)
-            if (naturalContent != null) pendingAnchorId = TEXT_PAGE_ANCHOR
-        }
+        if (hasChapter && pinTextStart != null) pinFirstText(pinTextStart)
         relayout()
         invalidate()
     }
@@ -257,6 +254,11 @@ class VerticalEpubView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun pinFirstText(offset: Int) {
+        if (activeTextBreak != offset) composeChapterContent(offset)
+        if (naturalContent != null) pendingAnchorId = TEXT_PAGE_ANCHOR
+    }
+
     private fun composeChapterContent(textBreak: Int) {
         activeTextBreak = textBreak
         val raw = rawChapterContent
@@ -277,6 +279,16 @@ class VerticalEpubView @JvmOverloads constructor(
         requestLayout()
     }
 
+    private var laidOutLandscape: Boolean? = null
+
+    private fun viewportIsLandscape(): Boolean = if (isAttachedToWindow) {
+        when (resources.configuration.orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> width > height
+        }
+    } else width > height
+
     private fun viewportBookSpine(): BookSpine? {
         val root = rootView
         val center = if (isAttachedToWindow && root.width > 0) {
@@ -286,14 +298,9 @@ class VerticalEpubView @JvmOverloads constructor(
         } else {
             width / 2f
         }
-        val landscape = if (isAttachedToWindow) {
-            when (resources.configuration.orientation) {
-                Configuration.ORIENTATION_LANDSCAPE -> true
-                Configuration.ORIENTATION_PORTRAIT -> false
-                else -> width > height
-            }
-        } else width > height
-        return BookSpine.forViewport(width, height, center, resources.displayMetrics.density, landscape)
+        return BookSpine.forViewport(
+            width, height, center, resources.displayMetrics.density, viewportIsLandscape(),
+        )
     }
 
     private fun viewportWindowTop(): Int {
@@ -306,7 +313,9 @@ class VerticalEpubView @JvmOverloads constructor(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         // Insets can move the viewport without changing its size.
-        if (requestedSpine != viewportBookSpine() || laidOutWindowTop != viewportWindowTop()) {
+        if (laidOutLandscape != viewportIsLandscape() ||
+            requestedSpine != viewportBookSpine() || laidOutWindowTop != viewportWindowTop()
+        ) {
             relayout()
         }
     }
@@ -418,7 +427,18 @@ class VerticalEpubView @JvmOverloads constructor(
             }
         }
         val key = paginationKey()
+        val landscape = viewportIsLandscape()
         if (laidOutKey != key) spreadCompanion = null
+        if (laidOutLandscape != landscape && pendingAnchorId == null &&
+            pages.getOrNull(currentPage)?.glyphs?.any {
+                !it.isRuby && it.text.readingCharCount() > 0
+            } == true
+        ) {
+            // Preserve the actual first glyph, not merely the page containing it.
+            // A second viewport/inset update will then see the same first glyph.
+            firstTextOffset()?.let(::pinFirstText)
+        }
+        laidOutLandscape = landscape
         laidOutKey = key
         spreadGeometry = requestedSpine?.let { spine ->
             SpreadPageGeometry.fit(

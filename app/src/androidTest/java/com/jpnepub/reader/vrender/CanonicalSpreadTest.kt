@@ -110,6 +110,35 @@ class CanonicalSpreadTest {
         }
     }
 
+    @Test fun resizingTheOpenBookKeepsTheActualFirstGlyphAcrossRotations() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val reader = VerticalEpubView(InstrumentationRegistry.getInstrumentation().targetContext)
+            val density = reader.resources.displayMetrics.density
+            fun px(n: Int) = (n * density).roundToInt()
+            reader.setStyle(20f * density, darkMode = false)
+            reader.setOuterPageViewport(OuterPageViewport(355f, 750f, density))
+            reader.layout(0, 0, px(710), px(935))
+            val content = List(120) { i ->
+                listOf(ContentNode.TextRun("第${i}段落。縦書きの本文を何ページもめくって読む。".repeat(6)), ContentNode.ParaBreak)
+            }.flatten()
+            reader.setChapter(content, { null }, initialPage = 5)
+            repeat(2) {
+                val anchor = requireNotNull(reader.firstTextOffset())
+                assertTrue(anchor > 0)
+                repeat(2) {
+                    reader.layout(0, 0, px(935), px(710))
+                    assertTrue(reader.usesBookSpread())
+                    assertEquals("Landscape first glyph", anchor, reader.firstTextOffset())
+                    reader.layout(0, 0, px(710), px(935))
+                    assertFalse(reader.usesBookSpread())
+                    assertEquals("Portrait first glyph", anchor, reader.firstTextOffset())
+                }
+                reader.nextPage()
+                assertTrue(requireNotNull(reader.firstTextOffset()) > anchor)
+            }
+        }
+    }
+
     @Test fun persistedCoverDensityAndDimensionsAreAppliedBeforeScaling() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val reader = VerticalEpubView(InstrumentationRegistry.getInstrumentation().targetContext)
