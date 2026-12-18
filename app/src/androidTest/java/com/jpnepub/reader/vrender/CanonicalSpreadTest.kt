@@ -65,7 +65,7 @@ class CanonicalSpreadTest {
             assertFalse(reader.usesBookSpread())
             assertEquals(1, reader.pageTurnStep())
 
-            reader.layout(0, 0, px(665), px(730))
+            reader.layout(0, 0, px(730), px(665))
             assertTrue(reader.usesBookSpread())
             assertEquals(2, reader.pageTurnStep())
             assertEquals(coverKey, reader.paginationKey())
@@ -81,11 +81,32 @@ class CanonicalSpreadTest {
             )
             reopened.setStyle(20f * density, darkMode = false)
             reopened.setOuterPageViewport(OuterPageViewport(355f, 750f, density))
-            reopened.layout(0, 0, px(665), px(730))
+            reopened.layout(0, 0, px(730), px(665))
             reopened.setChapter(body, { null }, readingPosition = coverPosition)
             assertNotNull(reopened.captureReadingPosition())
             assertEquals(coverKey, reopened.paginationKey())
             assertEquals(coverPosition, reopened.captureReadingPosition())
+        }
+    }
+
+    @Test fun unfoldedPortraitRemainsOnePage() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val reader = VerticalEpubView(InstrumentationRegistry.getInstrumentation().targetContext)
+            val density = reader.resources.displayMetrics.density
+            fun px(n: Int) = (n * density).roundToInt()
+            reader.setOuterPageViewport(OuterPageViewport(355f, 750f, density))
+            reader.layout(0, 0, px(690), px(740))
+            assertFalse(reader.usesBookSpread())
+            assertEquals(1, reader.pageTurnStep())
+            assertEquals(px(690), reader.paginationKey().width)
+
+            reader.layout(0, 0, px(740), px(690))
+            assertTrue(reader.usesBookSpread())
+            assertEquals(2, reader.pageTurnStep())
+
+            reader.layout(0, 0, px(690), px(740))
+            assertFalse(reader.usesBookSpread())
+            assertEquals(1, reader.pageTurnStep())
         }
     }
 
@@ -96,7 +117,7 @@ class CanonicalSpreadTest {
             fun px(n: Int) = (n * density).roundToInt()
             reader.setStyle(20f * density, darkMode = false)
             reader.setOuterPageViewport(OuterPageViewport(360f, 770f, 2.5f))
-            reader.layout(0, 0, px(660), px(740))
+            reader.layout(0, 0, px(740), px(660))
             assertTrue(reader.usesBookSpread())
             assertEquals(900, reader.paginationKey().width)
             assertEquals(1925, reader.paginationKey().height)

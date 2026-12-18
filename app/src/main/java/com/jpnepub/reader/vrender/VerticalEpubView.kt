@@ -1,6 +1,7 @@
 package com.jpnepub.reader.vrender
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
@@ -269,6 +270,13 @@ class VerticalEpubView @JvmOverloads constructor(
         relayout()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // A rotation can change the window orientation without changing a
+        // near-square viewport's measured size.
+        requestLayout()
+    }
+
     private fun viewportBookSpine(): BookSpine? {
         val root = rootView
         val center = if (isAttachedToWindow && root.width > 0) {
@@ -278,7 +286,14 @@ class VerticalEpubView @JvmOverloads constructor(
         } else {
             width / 2f
         }
-        return BookSpine.forViewport(width, height, center, resources.displayMetrics.density)
+        val landscape = if (isAttachedToWindow) {
+            when (resources.configuration.orientation) {
+                Configuration.ORIENTATION_LANDSCAPE -> true
+                Configuration.ORIENTATION_PORTRAIT -> false
+                else -> width > height
+            }
+        } else width > height
+        return BookSpine.forViewport(width, height, center, resources.displayMetrics.density, landscape)
     }
 
     private fun viewportWindowTop(): Int {

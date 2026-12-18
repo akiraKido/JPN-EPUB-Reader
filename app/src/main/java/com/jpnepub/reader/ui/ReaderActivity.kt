@@ -3,6 +3,7 @@ package com.jpnepub.reader.ui
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.res.Configuration
 import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -408,8 +409,21 @@ class ReaderActivity : AppCompatActivity() {
      * 横書き用ページネーション JS (FolioReader 方式: CSS columns + scrollLeft)。
      * 縦書きは Canvas ネイティブレンダリングを使うので WebView 経路は横書き専用。
      */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::binding.isInitialized || useNativeVertical || isMangaMode) return
+        val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        binding.webView.evaluateJavascript("""
+            window.JpnEpubLandscape = $landscape;
+            if (window.JpnEpubPager && window.JpnEpubPager.onViewportChange) {
+                window.JpnEpubPager.onViewportChange();
+            }
+        """.trimIndent(), null)
+    }
+
     private fun pagerJs(): String {
         val generation = chapterLoadGeneration
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val resumeText = if (webStartFromEnd) -1 else webResume?.textOffset ?: -1
         val breakAt = webResume?.textBreak ?: -1
         val fraction = webResume?.fraction ?: 0f
@@ -419,6 +433,7 @@ class ReaderActivity : AppCompatActivity() {
 (function() {
     if (window.JpnEpubPagerGeneration === $generation) return;
     window.JpnEpubPagerGeneration = $generation;
+    window.JpnEpubLandscape = $landscape;
     $textAnchorScript
     function setup() {
         setupHorizontalPager({

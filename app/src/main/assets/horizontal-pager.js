@@ -56,10 +56,12 @@ function setupHorizontalPager(options) {
     function configure() {
         var w = html.clientWidth || window.innerWidth;
         var h = html.clientHeight || window.innerHeight;
-        if (w === clientW && h === clientH || w < 1 || h < 1) return false;
+        var wide = w >= 600 && ((h >= 460 && w >= h * .82) || w >= h * 1.2);
+        var nextLeaves = window.JpnEpubLandscape === true && wide ? 2 : 1;
+        if ((w === clientW && h === clientH && leaves === nextLeaves) || w < 1 || h < 1) return false;
         clientW = w;
         clientH = h;
-        leaves = w >= 600 && ((h >= 460 && w >= h * .82) || w >= h * 1.2) ? 2 : 1;
+        leaves = nextLeaves;
         pitch = w / leaves;
         leadingLeaf = leaves === 2 ? pitch : 0;
         if (leaves === 1 && w >= 240 && w <= 560 && h >= 400 && w < h * .8) {
@@ -181,7 +183,7 @@ function setupHorizontalPager(options) {
         window.JpnEpubPager = pager;
         pager.go();
         var scheduled = false;
-        window.addEventListener('resize', function() {
+        pager.onViewportChange = function() {
             if (scheduled) return;
             scheduled = true;
             requestAnimationFrame(function() {
@@ -193,7 +195,8 @@ function setupHorizontalPager(options) {
                     Math.max(1, previousTotal - 1)));
                 pager.go();
             });
-        });
+        };
+        window.addEventListener('resize', pager.onViewportChange);
     }
 
     function settledLayout() { requestAnimationFrame(function() { requestAnimationFrame(afterLayout); }); }

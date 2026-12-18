@@ -9,11 +9,12 @@ import org.junit.Test
 import kotlin.math.roundToInt
 
 class BookSpineTest {
-    @Test fun wideSquareViewportReservesGutterAtRequestedCenterOnly() {
+    @Test fun wideLandscapeViewportReservesGutterAtRequestedCenterOnly() {
         assertNull(BookSpine.forViewport(1080, 2340, 540f, 3f))
         assertNull(BookSpine.forViewport(2340, 1080, 1170f, 3f))
         assertNull(BookSpine.forViewport(1600, 2400, 800f, 2f))
-        assertEquals(BookSpine(936f, 1008f), BookSpine.forViewport(1968, 2184, 972f, 3f))
+        assertNull(BookSpine.forViewport(1968, 2184, 972f, 3f))
+        assertEquals(BookSpine(1056f, 1128f), BookSpine.forViewport(2184, 1968, 1092f, 3f))
     }
 
     @Test fun rightTracksThenLeftTracksNeverDrawInGutter() {
@@ -48,7 +49,7 @@ class BookSpineTest {
             view.jumpToPage(3)
             val old = requireNotNull(view.captureReadingPosition())
             assertTrue(!view.usesBookSpread())
-            view.layout(0, 0, px(660), px(740))
+            view.layout(0, 0, px(740), px(660))
             assertTrue(view.usesBookSpread())
             assertEquals(old.glyphOffset, view.captureReadingPosition()?.glyphOffset)
             assertEquals(view.pageCount(), view.snapshotPageCounter({ null }, emptyMap())(body))

@@ -1,6 +1,7 @@
 package com.jpnepub.reader.ui
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.SystemClock
 import android.webkit.WebView
@@ -8,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jpnepub.reader.R
 import com.jpnepub.reader.renderer.ReaderConfig
 import org.json.JSONArray
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -56,6 +58,19 @@ class HorizontalPageAdvanceTest {
                     assertTrue("Long TOC did not paginate", SystemClock.uptimeMillis() < deadline)
                     SystemClock.sleep(100)
                 }
+                val step = JSONArray(evaluate("""
+                    (function(){
+                        const p = JpnEpubPager;
+                        p.next();
+                        return [p.p, document.documentElement.clientWidth, document.documentElement.clientHeight];
+                    })()
+                """.trimIndent()))
+                val w = step.getInt(1)
+                val h = step.getInt(2)
+                val landscape = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val wide = w >= 600 && ((h >= 460 && w >= h * .82) || w >= h * 1.2)
+                assertEquals("Pages advanced per turn at ${w}x$h",
+                    if (landscape && wide) 2 else 1, step.getInt(0))
                 val values = JSONArray(evaluate("""
                     (function(){
                         const pager = JpnEpubPager, out=[];

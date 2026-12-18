@@ -3,8 +3,10 @@ package com.jpnepub.reader.vrender
 /** Blank interval reserved for the book crease on a large viewport, in local pixels. */
 data class BookSpine(val left: Float, val right: Float) {
     companion object {
-        internal fun forViewport(w: Int, h: Int, centerX: Float, density: Float): BookSpine? {
-            if (density <= 0f || w < 600 * density || h < 460 * density || w < h * .82f) return null
+        internal fun forViewport(
+            w: Int, h: Int, centerX: Float, density: Float, landscape: Boolean = w > h,
+        ): BookSpine? {
+            if (!landscape || density <= 0f || w < 600 * density || h < 460 * density || w < h * .82f) return null
             if (centerX < w * .35f || centerX > w * .65f) return null
             val halfGutter = 12f * density
             return BookSpine(centerX - halfGutter, centerX + halfGutter)
