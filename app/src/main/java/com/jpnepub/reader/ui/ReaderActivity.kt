@@ -384,7 +384,7 @@ class ReaderActivity : AppCompatActivity() {
             builtInZoomControls = false
             displayZoomControls = false
             loadWithOverviewMode = false
-            useWideViewPort = false
+            useWideViewPort = true
         }
 
         binding.webView.isVerticalScrollBarEnabled = false

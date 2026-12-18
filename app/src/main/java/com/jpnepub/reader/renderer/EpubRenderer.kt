@@ -67,6 +67,17 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
         processed = inlineResources(processed, chapterDir)
         processed = convertEpubCssInHtml(processed)
         processed = ensureCharsetMeta(processed)
+        if (!keepPageLayout) {
+            // Prevent Chromium from widening the visible viewport to fit the
+            // overflow of a long CSS-column chapter. That shrinks the usable
+            // scroll range, even though the logical page counter advances.
+            processed = META_TAG.replace(processed) { match ->
+                val attrs = HTML_ATTRIBUTE.findAll(match.value).associate {
+                    it.groupValues[1].lowercase() to it.groupValues[3].trim()
+                }
+                if (attrs["name"].equals("viewport", ignoreCase = true)) "" else match.value
+            }
+        }
 
         val forceHorizontal = !config.verticalWriting && !keepPageLayout
         if (forceHorizontal) {
@@ -254,7 +265,9 @@ $boldCss
 
     private fun injectCssAtEndOfHead(html: String, css: String, keepPageLayout: Boolean): String {
         val fixed = if (keepPageLayout) " data-fixed-page=\"true\"" else ""
-        val styleTag = "<style id=\"jpnepub-font-fallback\"$fixed>\n$css\n</style>"
+        val viewport = if (keepPageLayout) "" else
+            """<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1">""" + "\n"
+        val styleTag = viewport + "<style id=\"jpnepub-font-fallback\"$fixed>\n$css\n</style>"
             .let { fallback ->
                 if (keepPageLayout) fallback
                 else fallback + "\n<style id=\"jpnepub-reader-theme\">\n${themeCss(config)}\n</style>"

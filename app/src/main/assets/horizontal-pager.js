@@ -54,8 +54,8 @@ function setupHorizontalPager(options) {
     html.appendChild(crease);
 
     function configure() {
-        var w = window.innerWidth || html.clientWidth;
-        var h = window.innerHeight || html.clientHeight;
+        var w = html.clientWidth || window.innerWidth;
+        var h = html.clientHeight || window.innerHeight;
         if (w === clientW && h === clientH || w < 1 || h < 1) return false;
         clientW = w;
         clientH = h;
