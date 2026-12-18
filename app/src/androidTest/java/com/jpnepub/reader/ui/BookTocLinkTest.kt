@@ -33,6 +33,8 @@ class BookTocLinkTest {
 
     @Test fun horizontalLongPressSearchesInBrowser() = tapTocLink(vertical = false, lookup = true)
 
+    @Test fun emptyXhtmlAnchorDoesNotCaptureProse() = tapTocLink(vertical = false, checkEmptyAnchor = true)
+
     @Test fun targetsResolveOnlyAgainstReadingOrder() {
         val spine = listOf("OPS/nav/nav.xhtml", "OPS/text/one.xhtml")
         assertEquals(BookLinkTarget(1, "節"), resolveBookLink(spine[0], "../text/one.xhtml#%E7%AF%80", spine))
@@ -55,11 +57,11 @@ class BookTocLinkTest {
         }
     }
 
-    private fun tapTocLink(vertical: Boolean, lookup: Boolean = false) {
+    private fun tapTocLink(vertical: Boolean, lookup: Boolean = false, checkEmptyAnchor: Boolean = false) {
         val runner = InstrumentationRegistry.getInstrumentation()
         val context = runner.targetContext
         val original = ReaderConfig.load(context)
-        val file = makeBook(context.cacheDir, lookup = lookup)
+        val file = makeBook(context.cacheDir, lookup = lookup, emptyAnchor = checkEmptyAnchor)
         val uri = Uri.fromFile(file)
         val positions = ReadingPositionStore(context.getSharedPreferences("reading_positions", 0))
         ReaderConfig.save(context, original.copy(verticalWriting = vertical, animateTurns = false))
@@ -77,6 +79,23 @@ class BookTocLinkTest {
                 throw AssertionError("$message: ${positions.read(uri)}")
             }
             waitUntil("Contents page did not open") { positions.read(uri)?.href == "OPS/nav/nav.xhtml" }
+            if (checkEmptyAnchor) {
+                val result = CompletableFuture<String>()
+                runner.runOnMainSync {
+                    web.evaluateJavascript("""
+                        (function() {
+                            const p = document.querySelector('#prose');
+                            const a = document.querySelector('#empty-link');
+                            return [a.textContent, !!p.closest('a'), getComputedStyle(p).textDecorationLine];
+                        })()
+                    """.trimIndent()) { result.complete(it) }
+                }
+                val state = JSONArray(result.get(5, TimeUnit.SECONDS))
+                assertEquals("", state.getString(0))
+                assertEquals(false, state.getBoolean(1))
+                assertEquals("none", state.getString(2))
+                return
+            }
             var x = -1f
             var y = -1f
             if (vertical) {
@@ -169,7 +188,7 @@ class BookTocLinkTest {
         }
     }
 
-    private fun makeBook(directory: File, useNcx: Boolean = false, lookup: Boolean = false): File =
+    private fun makeBook(directory: File, useNcx: Boolean = false, lookup: Boolean = false, emptyAnchor: Boolean = false): File =
         File.createTempFile("toc-link-test", ".epub", directory).apply {
             ZipOutputStream(outputStream()).use { zip ->
                 fun add(path: String, content: String) {
@@ -190,7 +209,7 @@ class BookTocLinkTest {
                 add("OPS/nav/nav.xhtml", """
                     <html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc">
                     <ol><li><a href="../text/one.xhtml#target">${if (lookup) "望遠鏡" else "節へ"}</a></li></ol>
-                    </nav></body></html>
+                    </nav>${if (emptyAnchor) """<a id="empty-link" href="#line" aria-hidden="true"/><p id="prose">通常の本文。</p>""" else ""}</body></html>
                 """.trimIndent())
                 if (useNcx) add("OPS/nav/toc.ncx", """
                     <ncx><navMap><navPoint id="ch"><navLabel><text>Section</text></navLabel>

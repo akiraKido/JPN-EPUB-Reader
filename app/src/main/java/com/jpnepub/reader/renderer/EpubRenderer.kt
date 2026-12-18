@@ -53,7 +53,15 @@ class EpubRenderer(private val book: EpubBook, private val config: ReaderConfig)
     private fun processHtml(html: String, spineItem: SpineItem, keepPageLayout: Boolean): String {
         val chapterDir = spineItem.href.substringBeforeLast('/', "")
 
-        var processed = html
+        // The WebView loads text/html, where <a .../> opens an anchor instead
+        // of closing it. EPUB XHTML uses empty anchors (e.g. code line links).
+        // Preserve the target without wrapping the following text in a link.
+        var processed = XHTML_TAG.replace(html) { match ->
+            val tag = match.value
+            if (match.groups[2]?.value.equals("a", ignoreCase = true) && tag.endsWith("/>")) {
+                tag.dropLast(2) + "></a>"
+            } else tag
+        }
 
         processed = inlineCssLinks(processed, chapterDir)
         processed = inlineResources(processed, chapterDir)
@@ -338,6 +346,12 @@ body a[href] { color: #A8C7FA !important; }
 """
         }
 
+        // Skip markup-looking text inside comments, CDATA, raw-text elements
+        // and quoted attributes. Only the matched start tag may be rewritten.
+        private val XHTML_TAG = Regex(
+            """<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(script|style|textarea|title)(?=[\s>])(?:"[^"]*"|'[^']*'|[^<>"']++)*>[\s\S]*?</\1\s*>|<([a-z][\w:.-]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"']++)*>""",
+            RegexOption.IGNORE_CASE,
+        )
         private val CSS_COLOR = Regex("#[0-9a-fA-F]{6}")
         private val META_TAG = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
         private val HTML_ATTRIBUTE = Regex("""([\w:-]+)\s*=\s*(["'])(.*?)\2""")
